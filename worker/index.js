@@ -10,6 +10,7 @@ return reply(JSON.stringify(a.reverse()))}
 if(p.startsWith('/api/')){
 let hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(r.headers.get('X-Key')))),v=>v.toString(16).padStart(2,'0')).join('')
 if(hash!=='8e43e9bd2355f7a6081a6d20e98eb6382f155d9bd9b20040cd37c9e7ed62c2f1')return reply('Incorrect password',403)
+if(k==='login')return page(html)
 if(r.method==='DELETE'){await b.delete(k);return reply('')}
 if(r.method==='POST'){
 let f=await r.formData(),file=f.get('photo'),name=f.get('name'),price=f.get('price'),fabric=f.get('fabric')
@@ -17,7 +18,10 @@ if(!file||!['image/jpeg','image/png','image/webp'].includes(file.type)||file.siz
 if(k!=='logo'&&(!name||name.length>80||!(+price>0)||!fabric||fabric.length>40))return reply('Check product details',400)
 await b.put(k==='logo'?k:Date.now()+'-'+crypto.randomUUID(),file.stream(),{httpMetadata:{contentType:file.type},customMetadata:k==='logo'?{}:{name,price:String(+price),fabric}})
 }return reply('')}
-return new Response(html,{headers:{'Content-Type':'text/html;charset=utf-8'}})
+if(p==='/admin'||p==='/admin/')return page(gate)
+if(p!=='/')return reply('Not found',404)
+return page(shop)
+function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees</title>
 <style>
@@ -44,33 +48,83 @@ input,select{border-color:#e0bbc2}*:focus-visible{outline:2px solid var(--ruby);
 #hero a:hover{background:#ffe2e8}
 #hero i,#hero b{color:#ffd7df}
 @media(max-width:760px){header{height:88px}.english{width:114px;height:71px}.telugu{width:94px;height:83px}#hero{box-shadow:inset 0 -240px 160px -80px #36000a}}
+html{scroll-behavior:smooth}header{height:98px}#hero{position:relative;isolation:isolate;overflow:hidden;height:clamp(480px,42vw,720px);background-color:#430010}
+#hero.feature{background:linear-gradient(90deg,#390010 0%,#390010dd 33%,transparent 85%),var(--scene) right center/70% auto no-repeat,#390010}
+#hero h1{font-size:clamp(47px,5.5vw,96px);letter-spacing:-.035em;max-width:52vw;overflow-wrap:anywhere}
+#hero b:before{content:"";display:inline-block;width:42px;height:1px;background:currentColor;vertical-align:middle;margin-right:14px}
+#hero .cta{border-radius:40px;padding:18px 30px;transition:.3s}
+.cta:hover{transform:translateY(-3px)}
+#controls{position:absolute;right:6%;bottom:32px;display:flex;align-items:center;gap:12px}
+#controls button,.move{border:1px solid #ffffff99;border-radius:50%;width:45px;height:45px;background:#31000c55;color:white;font-size:23px}
+#controls button:hover,.move:hover{background:var(--ruby)}
+#counter{letter-spacing:3px;font-size:13px;text-shadow:0 1px 4px black}
+#count{margin-left:-18px;font-size:12px;border-radius:50%;padding:4px 7px;background:var(--ruby);color:white}
+#heading{letter-spacing:-1px}
+select,#search{border-radius:25px;padding:13px 20px}
+article{overflow:hidden}article img{display:block;transition:.5s;cursor:zoom-in;border-radius:9px}
+article img:hover{filter:brightness(.88);transform:scale(1.025)}
+article h3{cursor:pointer}article span{color:#735057;font-size:14px}
+#toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:var(--wine);color:white;padding:14px 26px;border-radius:30px;z-index:4;white-space:nowrap}
+dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
+#viewer{position:relative;overflow:hidden;clear:both;border-radius:8px}
+#large{cursor:zoom-in;transition:.35s;display:block}#large.zoom{transform:scale(2.3);cursor:zoom-out}
+.move{position:absolute;top:45%;left:8px}.move:last-child{left:auto;right:8px}
+#save{width:100%}#detail h3{margin-top:22px}
+@keyframes enter{from{opacity:0;translate:0 10px}to{opacity:1;translate:0 0}}
+@media(max-width:760px){header{height:82px}#hero{height:545px;padding-bottom:90px;background-position:65% center}
+#hero.feature{background:linear-gradient(0deg,#31000cef,transparent 85%),var(--scene) center/cover}
+#hero h1{max-width:95%;font-size:45px}#controls{bottom:20px}#controls button{width:39px;height:39px}#heading{font-size:26px}select{padding:12px}article h3{font-size:17px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 </style><svg aria-hidden="true" style="position:absolute;width:0;height:0"><defs><filter id="clean"><feComponentTransfer><feFuncA type="linear" slope="1.3" intercept="-0.24"/></feComponentTransfer></filter></defs></svg>
-<header><a id=brand href="/"><span class="mark english"><img src="/img/English" alt="Panchami Sarees"></span></a><nav><a href="/">Home</a><a href="/#collection">All Sarees</a><button onclick="filterBy('Silk')">Silk Sarees</button><button onclick="filterBy('Cotton')">Cotton Sarees</button></nav>
-<div class=row><button aria-label=Search onclick="search.hidden=false;search.focus();location.hash='collection'"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg></button><button aria-label=Wishlist onclick="saved=!saved;render();location.hash='collection'"><svg viewBox="0 0 24 24"><path d="M12 21L3 12C-3 4 7 0 12 6C17 0 27 4 21 12Z"/></svg></button><a href="/admin" title="Admin" aria-label="Admin"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 22v-2a8 7 0 0116 0v2"/></svg></a></div></header>
-<div id=hero><div><b>THE FESTIVE EDIT</b><h1>Six yards of<br><i>timeless grace</i></h1><a class=cta href="#collection">Explore Collection　 →</a></div></div>
+<header><a id=brand href="/"><span class="mark english"><img src="/img/English" alt="Panchami Sarees"></span></a><nav><a href="/">Home</a><a href="/#collection" onclick="filterBy('')">All Sarees</a><button onclick="filterBy('Silk')">Silk Sarees</button><button onclick="filterBy('Cotton')">Cotton Sarees</button></nav>
+<div class=row><button aria-label=Search onclick="search.hidden=false;search.focus();location.hash='collection'"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg></button><button aria-label=Wishlist onclick="saved=!saved;search.value=filt.value='';render();location.hash='collection'"><svg viewBox="0 0 24 24"><path d="M12 21L3 12C-3 4 7 0 12 6C17 0 27 4 21 12Z"/></svg></button><span id=count hidden></span></div></header>
+<div id=hero><div id=copy><b>THE FESTIVE EDIT</b><h1>Six yards of<br><i>timeless grace</i></h1><a class=cta href="#collection">Explore Collection　 →</a></div><div id=controls><span id=counter></span><button aria-label="Previous slide" onclick="slide(-1)">←</button><button aria-label="Next slide" onclick="slide(1)">→</button></div></div><div hidden id=toast role=status></div>
 <section hidden id=panel><h2>Store admin</h2><a href="/" target=_blank>Open storefront ↗</a><form id=login><input required type=password placeholder="Admin password" id=pw><button class=cta>Sign in</button></form>
 <div hidden id=manage><button onclick="location.reload()">Sign out</button><form id=product><h3>Add a saree</h3><input required name=name maxlength=80 placeholder="Saree name"><input required name=fabric maxlength=40 placeholder="Fabric, e.g. Silk"><input required name=price type=number min=1 placeholder="Price in ₹"><input required type=file accept="image/jpeg,image/png,image/webp" name=photo><button class=cta>Publish saree</button></form><form id=logoform><h3>Store logo</h3><input required type=file name=photo accept="image/jpeg,image/png,image/webp"><button class=cta>Update logo</button></form></div></section>
 <main id=collection><input hidden placeholder="Search sarees" id=search oninput="render()"><div class=row><h2 id=heading>Our Collection</h2><select aria-label="Filter by fabric" onchange="render()" id=filt></select></div><div id=grid></div></main>
-<footer class=row><a href="/" class="mark telugu"><img src="/img/Telugu" alt="పంచమి చీరలు"></a> <a href="/admin">Admin login</a></footer><dialog id=detail><button style="float:right;font-size:26px" onclick="detail.close()">×</button><img id=large><h3 id=titleText></h3><p id=info></p><button class=cta id=save></button></dialog>
+<footer class=row><a href="/" class="mark telugu"><img src="/img/Telugu" alt="పంచమి చీరలు"></a> <a href="#">Back to top ↑</a></footer><dialog id=detail><button style="float:right;font-size:26px" onclick="detail.close()">×</button><div id=viewer><img id=large alt="Saree close-up" title="Click to zoom"><button class=move aria-label="Previous saree" onclick="browse(-1)">‹</button><button class=move aria-label="Next saree" onclick="browse(1)">›</button></div><h3 id=titleText></h3><p id=info></p><button class=cta id=save></button></dialog>
 <script>
-let admin=location.pathname.startsWith('/admin'),key='',saved=false,items=[],likes=JSON.parse(localStorage.likes||'[]')
-hero.hidden=admin;panel.hidden=!admin
+let admin=true,key=window.access,saved=false,items=[],likes=JSON.parse(localStorage.likes||'[]')
+hero.hidden=admin;panel.hidden=!admin;login.hidden=true;manage.hidden=false;delete window.access
 const demo=['Emerald Banarasi','Rose Organza','Indigo Kanjivaram','Ivory Kasavu'].map((name,i)=>({name,id:'d'+i,fabric:['Silk','Organza','Silk','Cotton'][i],price:[5490,2990,6490,1890][i],demo:true}))
 async function load(){
 let a=await (await fetch('/list')).json()
+if(!admin&&load.last===JSON.stringify(a))return
+load.last=JSON.stringify(a)
 if(a.some(x=>x.id==='logo'))brand.innerHTML='<img alt="Panchami Sarees" src="/img/logo?v='+Date.now()+'">'
 items=a.filter(x=>x.id!=='logo');if(!items.length)items=demo
-let old=filt.value;filt.replaceChildren(new Option('All fabrics',''));for(let f of new Set(['Silk','Cotton',...items.map(x=>x.fabric)]))filt.add(new Option(f,f));filt.value=old;render()}
+if(!admin)slide(0);let old=filt.value;filt.replaceChildren(new Option('All fabrics',''));for(let f of new Set(['Silk','Cotton',...items.map(x=>x.fabric)]))filt.add(new Option(f,f));filt.value=old;render()}
 function filterBy(f){saved=false;search.value='';filt.value=f;render();location.hash='collection'}
+let pos=0,active=0,timer,startX,original=copy.innerHTML
+function slide(n){
+pos=(pos+n+items.length+1)%(items.length+1)
+let x=items[pos-1]
+hero.classList.toggle('feature',!!x)
+hero.style.setProperty('--scene','url(/img/'+(x?x.id:'hero')+')')
+counter.textContent=String(pos+1).padStart(2,'0')+'  /  '+String(items.length+1).padStart(2,'0')
+copy.innerHTML=original
+if(x){copy.querySelector('b').textContent=(x.demo?'SAMPLE · ':'')+x.fabric.toUpperCase()
+copy.querySelector('h1').textContent=x.name
+let link=copy.querySelector('a');link.textContent='View saree  →';link.onclick=e=>{e.preventDefault();saved=false;search.value=filt.value='';render();grid.querySelectorAll('img')[pos-1].click()}}
+if(n)copy.animate([{opacity:0,transform:'translateY(16px)'},{opacity:1,transform:'none'}],350)}
+function browse(n){let pics=grid.querySelectorAll('img');if(pics.length)pics[(active+n+pics.length)%pics.length].click()}
+for(let area of [hero,viewer]){
+area.ontouchstart=e=>startX=e.touches[0].clientX
+area.ontouchend=e=>{let dx=startX-e.changedTouches[0].clientX;if(Math.abs(dx)>60)(area===hero?slide:browse)(Math.sign(dx))}}
+large.onclick=e=>{large.style.transformOrigin=e.offsetX+'px '+e.offsetY+'px';large.classList.toggle('zoom')}
+large.onmousemove=e=>{if(large.classList.contains('zoom'))large.style.transformOrigin=e.offsetX+'px '+e.offsetY+'px'}
+document.onkeydown=e=>{if(detail.open&&['ArrowRight','ArrowLeft'].includes(e.key))browse(e.key==='ArrowRight'?1:-1)}
 function render(){
+count.textContent=items.filter(x=>likes.includes(x.id)).length;count.hidden=count.textContent==='0'
 heading.textContent=saved?'Wishlist':'Our Collection';grid.replaceChildren()
 for(let x of items){
 if(saved&&!likes.includes(x.id)||!x.fabric.toLowerCase().includes(filt.value.toLowerCase())||!(x.name+' '+x.fabric).toLowerCase().includes(search.value.toLowerCase()))continue
 let el=document.createElement('article'),src='/img/'+x.id,desc=x.fabric+' · ₹'+Number(x.price).toLocaleString('en-IN')+(x.demo?' · Sample':'')
 el.innerHTML='<img><button class=heart aria-label="Save saree"></button><h3></h3><span></span>'
 let [im,h,t,s]=el.children;im.src=src;im.alt=t.textContent=x.name;s.textContent=desc;h.textContent=likes.includes(x.id)?'♥':'♡'
-h.onclick=()=>{likes=likes.includes(x.id)?likes.filter(v=>v!==x.id):likes.concat(x.id);localStorage.likes=JSON.stringify(likes);render()}
-im.onclick=()=>{large.src=src;titleText.textContent=x.name;info.textContent=desc;save.textContent=likes.includes(x.id)?'Remove from wishlist':'Save to wishlist';save.onclick=()=>{h.click();detail.close()};detail.showModal()}
+h.onclick=()=>{likes=likes.includes(x.id)?likes.filter(v=>v!==x.id):likes.concat(x.id);localStorage.likes=JSON.stringify(likes);toast.textContent=likes.includes(x.id)?'♥  Saved to wishlist':'Removed from wishlist';toast.hidden=false;clearTimeout(timer);timer=setTimeout(()=>toast.hidden=true,2000);render()}
+im.tabIndex=0;im.onkeydown=e=>{if(e.key==='Enter')im.click()};t.onclick=()=>im.click()
+im.onclick=()=>{active=[...grid.querySelectorAll('img')].indexOf(im);large.className='';large.src=src;titleText.textContent=x.name;info.textContent=desc;save.textContent=likes.includes(x.id)?'Remove from wishlist':'Save to wishlist';save.onclick=()=>{h.click();detail.close()};if(!detail.open)detail.showModal()}
 if(key&&!x.demo){let d=document.createElement('button');d.textContent='Remove';d.className='cta';d.onclick=()=>confirm('Remove '+x.name+'?')&&send(x.id,'DELETE');el.append(document.createElement('br'),d)}
 grid.append(el)}
 if(!grid.children.length)grid.textContent=saved?'No saved sarees match.':'No sarees found.'}
@@ -81,4 +135,9 @@ key=key||pw.value;pw.value='';login.hidden=true;manage.hidden=false;form?.reset(
 login.onsubmit=e=>{e.preventDefault();send('login','GET')}
 for(let f of [product,logoform])f.onsubmit=async e=>{e.preventDefault();e.submitter.disabled=true;await send(f===product?'new':'logo','POST',f);e.submitter.disabled=false}
 load();if(!admin)setInterval(()=>{if(!document.hidden&&!detail.open)load()},15000)
+</script>`
+
+const shop=html.replace(/<section hidden id=panel[\s\S]*?<\/section>/,'').replace('let admin=true,key=window.access','let admin=false').replace(/panel.hidden=.*\n/,'\n').replace(/if\(key&&!x.demo\).*\n/,'\n').replace(/async function send[\s\S]*?load\(\);if\(!admin\)/,'load();')
+const gate=html.split('<nav>')[0]+`</header><main style="max-width:520px;margin:auto;padding:6vw 22px"><meta name=robots content=noindex><h2>Private sign-in</h2><form id=auth><input type=password required autocomplete=current-password id=secret placeholder="Admin password"><button class=cta>Sign in</button><p id=msg role=alert></p></form><a href="/">← Return to store</a></main><script>
+auth.onsubmit=async e=>{e.preventDefault();try{let value=secret.value;secret.value='';let r=await fetch('/api/login',{headers:{'X-Key':value}});if(!r.ok){msg.textContent='Sign-in failed';return}let markup=await r.text();document.open();window.access=value;document.write(markup);document.close()}catch{msg.textContent='Please try again'}}
 </script>`
