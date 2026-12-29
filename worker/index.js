@@ -29,9 +29,59 @@ let res=await fetch(url,{method:body?'POST':'GET',headers:{...headers,'Content-T
 if(!res.ok)throw Error('Service unavailable')
 return res.json()}
 const rz=(path,data)=>remote('https://api.razorpay.com/v1/'+path,{Authorization:'Basic '+btoa(env.RZ_ID+':'+env.RZ_SECRET)},data)
+const enc=new TextEncoder(), senderOk=v=>typeof v==='string'&&/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v)
+async function mailKey(){
+return crypto.subtle.importKey('raw',Uint8Array.from(atob(env.MAIL_WRAP_KEY),c=>c.charCodeAt(0)),'AES-GCM',false,['encrypt','decrypt'])}
+async function config(){
+let row=await db.prepare('SELECT sender,sealed FROM mail_sender WHERE id=1').first()
+if(!row)return env.RESEND_KEY&&env.FROM_EMAIL?{sender:env.FROM_EMAIL,token:env.RESEND_KEY}:null
+let data=Uint8Array.from(atob(row.sealed),c=>c.charCodeAt(0))
+return {sender:row.sender,token:new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12),additionalData:enc.encode(row.sender)},await mailKey(),data.slice(12)))}}
+function letter(o){
+const safe=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+let price=v=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})
+let num=o.id.replaceAll('-','').slice(0,12).toUpperCase()
+let link=new URL(r.url).origin+'/#track='+o.id
+let [title,message]=({
+Confirmed:['Your order is confirmed','Thank you for choosing Panchami Sarees. We’ll let you know when your order is packed.'],
+Paid:['Payment received','Your payment is confirmed. We’ll let you know when your order is packed.'],
+Packed:['Your order is packed','Your sarees are ready for the courier. We’ll send tracking details when they leave us.'],
+Shipped:['Your order is on its way','We’ve handed your parcel to the courier. Use the tracking link below to follow its journey.'],
+Delivered:['Your order has arrived','Your parcel has been marked delivered. Thank you for making Panchami part of your wardrobe.'],
+Cancelled:['Your order was cancelled','This order will not be shipped. No payment is due.']
+})[o.status]
+let placed=new Date(o.date).toLocaleDateString('en-IN',{day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'})
+let base=o.lines.reduce((sum,l)=>sum+l.price*l.n,0)
+let due=o.method==='COD'&& !['Cancelled','Delivered'].includes(o.status)?'Due on delivery':'Order total'
+let method=o.method==='COD'?'Cash on delivery':'Razorpay'
+let rows=o.lines.map(l=>'<tr><td style="padding:16px 0;border-bottom:1px solid #eadcd5">'+safe(l.name)+'<br><span style="color:#785c61;font-size:13px">'+l.n+' × '+price(l.price)+'</span></td><td align="right" style="padding:16px 0;border-bottom:1px solid #eadcd5">'+price(l.n*l.price)+'</td></tr>').join('')
+let courier=o.awb?'Courier number: '+o.awb:''
+let text=['PANCHAMI · పంచమి',title,message,'Order '+num+' · '+placed,...o.lines.map(l=>l.name+' — '+l.n+' × '+price(l.price)),base>o.total?'Discount: '+price(base-o.total):'',due+': '+price(o.total),method,courier,'Track order: '+link,o.url?'Courier tracking: '+o.url:''].filter(Boolean).join('\n')
+let html='<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"></head><body style="margin:0;background:#f8efea;color:#461424;font:16px/1.55 Arial,sans-serif"><div style="display:none;max-height:0;overflow:hidden">'+title+' · '+num+'</div>'+
+'<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:22px 10px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background:#fffdfa;border:1px solid #ead9d0;border-radius:16px;overflow:hidden">'+
+'<tr><td align="center" bgcolor="#571329" style="padding:24px;color:#fff7e7;font:26px Georgia;letter-spacing:4px">PANCHAMI<br><span style="font-size:17px;color:#f2d59d;letter-spacing:1px">పంచమి</span></td></tr>'+
+'<tr><td style="padding:30px 6%"><div style="text-align:center;color:#986329;letter-spacing:2px;font-size:12px">✦ &nbsp; ORDER '+num+' &nbsp; ✦</div><h1 style="text-align:center;font:normal 34px/1.15 Georgia;color:#541329;margin:14px 0">'+title+'</h1><p style="text-align:center;color:#68474e">'+message+'</p>'+
+'<div style="text-align:center;margin:25px 0"><a href="'+safe(link)+'" style="display:inline-block;background:#60152a;color:white;text-decoration:none;border-radius:6px;padding:14px 32px;font-weight:bold">Track order →</a></div>'+
+(courier?'<p align="center">'+safe(courier)+'<br><a style="color:#681931" href="'+safe(o.url)+'">Track with courier ↗</a></p>':'')+
+'<div style="border-top:1px solid #eadcd5;padding-top:20px;font:22px Georgia">Order details</div><div style="font-size:13px;color:#765861">Placed '+placed+' · '+method+'</div>'+
+'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font:15px/1.5 Arial;color:#461424;overflow-wrap:anywhere">'+rows+
+(base>o.total?'<tr><td>Coupon savings</td><td align="right">− '+price(base-o.total)+'</td></tr>':'')+
+'<tr style="font:bold 18px Georgia"><td style="padding-top:18px">'+due+'</td><td align="right" style="padding-top:18px">'+price(o.total)+'</td></tr></table>'+
+'<p style="font-size:12px;color:#775b60;margin:28px 0 0">Keep your order number private. If the button doesn’t open, use this link:<br><a style="color:#701532;word-break:break-all" href="'+safe(link)+'">'+safe(link)+'</a></p></td></tr></table></td></tr></table></body></html>'
+return {subject:title+' · Panchami Sarees #'+num,html,text}}
 async function email(o){
-if(!env.RESEND_KEY||!env.FROM_EMAIL)return 'Off'
-try{await remote('https://api.resend.com/emails',{Authorization:'Bearer '+env.RESEND_KEY},{from:env.FROM_EMAIL,to:[o.email],subject:'Panchami Sarees · '+o.status,text:'Order '+o.id+' — ₹'+o.total+' · '+o.status+' '+o.awb+' '+o.url+'\nTrack at '+new URL(r.url).origin+'/#track='+o.id});return 'Sent'}catch{return 'Failed'}}
+let outcome='Not configured'
+try{
+let cfg=await config()
+if(cfg){
+outcome='Failed'
+let from=senderOk(cfg.sender)?'Panchami Sarees <'+cfg.sender+'>':cfg.sender
+let res=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cfg.token,'Idempotency-Key':'panchami/'+o.id+'/'+o.status},signal:AbortSignal.timeout(7000),body:JSON.stringify({from,to:[o.email],...letter(o)})})
+if(res.ok&&(await res.json()).id)outcome='Accepted'
+else outcome='Failed ('+res.status+')'
+}}catch{outcome='Failed'}
+try{await q('INSERT OR REPLACE INTO mail_log VALUES (?,?,?,?)',o.id,o.status,outcome,new Date().toISOString()).run()}catch{}
+return outcome}
 async function saveOrder(o,old,extra=[]){
 o.events={...o.events,[o.status]:new Date().toISOString()}
 let raw=JSON.stringify(o)
@@ -61,7 +111,18 @@ let o={id,lines,total,code,name:d.name,email:d.email,phone:d.phone,address:d.add
 if(online)o.rz=(await rz('orders',{receipt:id,amount:Math.round(total*100),currency:'INR'})).id
 try{await db.batch([q('INSERT INTO purchases VALUES (?,?)',id,JSON.stringify(o)),...lines.map(l=>q('UPDATE inventory SET qty=qty-? WHERE id=?',l.n,l.id))])}catch{return bad('Stock unavailable. Refresh your bag.')}
 return json({id,lines:o.lines,date:o.date,rz:o.rz,key:online?env.RZ_ID:null,amount:Math.round(total*100),mail:online?'Pending':await email(o)})}
-if(p==='/api/dashboard')return json({orders:(await db.prepare('SELECT data FROM purchases ORDER BY rowid DESC').all()).results.map(x=>JSON.parse(x.data)),coupons:(await db.prepare('SELECT * FROM discounts').all()).results})
+if(p==='/api/mail-settings'){
+if(d.remove){await db.prepare('DELETE FROM mail_sender WHERE id=1').run();return json({})}
+if(!env.MAIL_WRAP_KEY)return bad('Server email configuration is missing.')
+if(!senderOk(d.sender)||!/^re_[A-Za-z0-9_-]{8,200}$/.test(d.token))return bad('Enter a sender address and a Resend sending key.')
+let iv=crypto.getRandomValues(new Uint8Array(12))
+let ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(d.sender)},await mailKey(),enc.encode(d.token)))
+let sealed=btoa(String.fromCharCode(...iv,...ciphertext))
+await q('INSERT OR REPLACE INTO mail_sender VALUES (1,?,?)',d.sender,sealed).run()
+return json({})}
+if(p==='/api/dashboard'){
+let sender=(await db.prepare('SELECT sender FROM mail_sender WHERE id=1').first())?.sender||(env.RESEND_KEY&&env.FROM_EMAIL)||''
+return json({sender,orders:(await db.prepare("SELECT p.data,m.outcome FROM purchases p LEFT JOIN mail_log m ON p.id=m.order_id AND m.stage=json_extract(p.data,'$.status') ORDER BY p.rowid DESC").all()).results.map(x=>({...JSON.parse(x.data),mailState:x.outcome||'No record'})),coupons:(await db.prepare('SELECT * FROM discounts').all()).results})}
 if(p==='/api/details'){
 let values=productData(d)
 if(!values)return bad('Check the name, fabric, price and field lengths.')
@@ -83,6 +144,7 @@ else return bad('Enter your order number or paste the original tracking link.')}
 let old=(await q('SELECT data FROM purchases WHERE id=?',d.id).first())?.data
 if(!old)return bad('Order not found')
 let o=JSON.parse(old)
+if(p==='/api/retry-mail'){if(o.status!==d.status||o.status==='Awaiting payment')return bad('Refresh orders first');let rec=await q('SELECT outcome FROM mail_log WHERE order_id=? AND stage=?',o.id,o.status).first();if(rec?.outcome==='Accepted')return bad('Email already accepted');return json({mail:await email(o)})}
 if(p==='/store/track'){
 let live=''
 if(o.awb&&env.SHIP_TOKEN)try{let t=await remote('https://apiv2.shiprocket.in/v1/external/courier/track/awbs',{Authorization:'Bearer '+env.SHIP_TOKEN},{awbs:[o.awb]});live=(t[o.awb]||t).tracking_data.shipment_track[0].current_status}catch{}
@@ -102,7 +164,7 @@ if(p.startsWith('/api/')){
 let hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(r.headers.get('X-Key')))),v=>v.toString(16).padStart(2,'0')).join('')
 if(hash!=='8e43e9bd2355f7a6081a6d20e98eb6382f155d9bd9b20040cd37c9e7ed62c2f1')return reply('Incorrect password',403)
 if(k==='login')return page(html)
-if(['dashboard','stock','coupon','update','details'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
+if(['mail-settings','retry-mail','dashboard','stock','coupon','update','details'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
 const extras=x=>(x?.customMetadata?.gallery||'').split(',').filter(v=>/^gallery-[a-f0-9-]+$/.test(v))
 if(r.method==='DELETE'){
 let old=await b.head(k)
@@ -222,7 +284,7 @@ dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
 <div class=row><button class=trackTop onclick="openTrack()">Track order</button><button aria-label=Search onclick="search.hidden=false;search.focus();location.hash='collection'"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg></button><button aria-label=Wishlist onclick="saved=!saved;search.value=filt.value='';render();location.hash='collection'"><svg viewBox="0 0 24 24"><path d="M12 21L3 12C-3 4 7 0 12 6C17 0 27 4 21 12Z"/></svg></button><span id=count hidden></span><button aria-label="Shopping bag" onclick="showBag()"><svg viewBox="0 0 24 24"><path d="M4 7H20L21 22H3Z M8 10V6A4 4 0 0116 6V10"/></svg> <span id=units>0</span></button></div></header>
 <div id=hero><div id=copy><b>THE FESTIVE EDIT</b><h1>Six yards of<br><i>timeless grace</i></h1><a class=cta href="#collection">Explore Collection　 →</a></div><div id=controls><span id=counter></span><button aria-label="Previous slide" onclick="slide(-1)">←</button><button aria-label="Next slide" onclick="slide(1)">→</button></div></div><div hidden id=toast role=status></div>
 <section hidden id=panel><div class="row topbar"><h2>Store dashboard</h2><a href="/" target=_blank>View shop ↗</a><button onclick="location.reload()">Sign out</button></div><form id=login><input required type=password placeholder="Admin password" id=pw><button class=cta>Sign in</button></form>
-<dialog id=editDetails aria-labelledby=editHeading><button class=close aria-label="Close" onclick="editDetails.close()">×</button><h3 id=editHeading>Edit saree</h3><form id=detailsForm><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><button class=cta>Save changes</button><div role=status id=detailsMsg></div></form></dialog><dialog id=editGallery><button class=close onclick="editGallery.close()">×</button><h3 id=editName></h3><p id=editStatus></p><form id=photoEdit><fieldset id=editFields style="border:0;padding:0;min-width:0"><label>Add photos · up to 8<input type=file multiple accept="image/jpeg,image/png,image/webp" id=editPhotos></label><div class=previews id=editPreview></div><button class=cta>Save photos</button></fieldset></form></dialog><div hidden id=manage><div class=tabs id=tabs><button data-view=orderPane>Orders</button><button data-view=collection>Stock</button><button data-view=product>Add saree</button><button data-view=couponForm>Coupons</button><button data-view=logoform>Logo</button></div><div id=orderPane><div class=row><h3 id=metrics></h3><button onclick="dashboard()">Refresh ↻</button></div><div class=filters><input id=findOrder type=search placeholder="Order number, customer or phone"><select id=stage><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option><option>Paid</option><option>Awaiting payment</option></select></div><div id=ordersBox></div><p id=empty>Loading orders…</p></div><form id=couponForm><h3>Coupons</h3><div id=codes></div><input id=couponName placeholder="Code, e.g. FESTIVE" required><input id=percent type=number min=0 max=90 placeholder="Percent off · 0 removes code" required><button class=cta>Save coupon</button></form><form id=product><h3>Add a saree</h3><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><label>Saree photos · first image is the cover<input type=file multiple accept="image/jpeg,image/png,image/webp" id=newPhotos></label><div>Up to 8 photos · 10 MB each · 30 MB total</div><div class=previews id=newPreview></div><label>Available pieces <input required name=qty type=number value=1 min=0 max=99999></label><button class=cta>Publish saree</button></form><form id=logoform><h3>Store logo</h3><input required type=file name=photo accept="image/jpeg,image/png,image/webp"><button class=cta>Update logo</button></form></div></section>
+<dialog id=editDetails aria-labelledby=editHeading><button class=close aria-label="Close" onclick="editDetails.close()">×</button><h3 id=editHeading>Edit saree</h3><form id=detailsForm><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><button class=cta>Save changes</button><div role=status id=detailsMsg></div></form></dialog><dialog id=editGallery><button class=close onclick="editGallery.close()">×</button><h3 id=editName></h3><p id=editStatus></p><form id=photoEdit><fieldset id=editFields style="border:0;padding:0;min-width:0"><label>Add photos · up to 8<input type=file multiple accept="image/jpeg,image/png,image/webp" id=editPhotos></label><div class=previews id=editPreview></div><button class=cta>Save photos</button></fieldset></form></dialog><div hidden id=manage><div class=tabs id=tabs><button data-view=orderPane>Orders</button><button data-view=collection>Stock</button><button data-view=product>Add saree</button><button data-view=couponForm>Coupons</button><button data-view=logoform>Logo</button></div><div id=orderPane><details id=mailSetup><summary>Order emails <span id=senderFlag></span></summary><p>Customers receive a confirmation and each status update at their checkout email address. Use a verified Resend domain and a sending-only API key.</p><form id=senderForm autocomplete=off><label>From email<input type=email id=senderEmail required placeholder="orders@yourdomain.com"></label><label>Resend API key<input type=password id=senderKey required autocomplete=new-password placeholder="re_…"></label><button class=cta>Save email settings</button><button id=disconnectMail type=button hidden>Disconnect sender</button><div id=mailFeedback role=status></div></form></details><div class=row><h3 id=metrics></h3><button onclick="dashboard()">Refresh ↻</button></div><div class=filters><input id=findOrder type=search placeholder="Order number, customer or phone"><select id=stage><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option><option>Paid</option><option>Awaiting payment</option></select></div><div id=ordersBox></div><p id=empty>Loading orders…</p></div><form id=couponForm><h3>Coupons</h3><div id=codes></div><input id=couponName placeholder="Code, e.g. FESTIVE" required><input id=percent type=number min=0 max=90 placeholder="Percent off · 0 removes code" required><button class=cta>Save coupon</button></form><form id=product><h3>Add a saree</h3><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><label>Saree photos · first image is the cover<input type=file multiple accept="image/jpeg,image/png,image/webp" id=newPhotos></label><div>Up to 8 photos · 10 MB each · 30 MB total</div><div class=previews id=newPreview></div><label>Available pieces <input required name=qty type=number value=1 min=0 max=99999></label><button class=cta>Publish saree</button></form><form id=logoform><h3>Store logo</h3><input required type=file name=photo accept="image/jpeg,image/png,image/webp"><button class=cta>Update logo</button></form></div></section>
 <main id=collection><input hidden placeholder="Search sarees" id=search oninput="render()"><div class=row><h2 id=heading>Our Collection</h2><select aria-label="Filter by fabric" onchange="render()" id=filt></select></div><div id=grid></div></main>
 <footer class=row><a href="/" class="mark telugu"><img src="/img/Telugu" alt="పంచమి చీరలు"></a> <a href="#">Back to top ↑</a></footer><dialog id=detail aria-labelledby=titleText>
 <div class=pdnav><button id=backShop>← Collection</button><a href="/" class=word>PANCHAMI</a><button id=shareLook>Copy link ↗</button></div>
@@ -470,14 +532,20 @@ switchPane('orderPane')
 function findRows(){let n=0;for(let box of ordersBox.children){box.hidden=(stage.value&&stage.value!==box.dataset.stage)||!box.textContent.toLowerCase().includes(findOrder.value.trim().toLowerCase().replace(/^#/,''));if(!box.hidden)n++}
 empty.hidden=n>0;empty.textContent=ordersBox.children.length?'No matching orders.':'New orders will appear here.'}
 findOrder.oninput=stage.onchange=findRows
+senderForm.onsubmit=async e=>{e.preventDefault();let btn=e.submitter;btn.disabled=true
+try{await api('/api/mail-settings',{sender:senderEmail.value.trim(),token:senderKey.value.trim()},key);mailFeedback.textContent='Saved. Check the first order for provider acceptance.';await dashboard()}catch(err){mailFeedback.textContent=err.message}finally{senderKey.value='';btn.disabled=false}}
+disconnectMail.onclick=async()=>{if(!confirm('Disconnect email for future orders?'))return
+try{await api('/api/mail-settings',{remove:true},key);senderEmail.value='';mailFeedback.textContent='Sender removed.';await dashboard()}catch(err){mailFeedback.textContent=err.message}}
 async function dashboard(){
-let {orders,coupons}=await api('/api/dashboard',{},key)
+let {orders,coupons,sender}=await api('/api/dashboard',{},key)
+senderFlag.textContent=sender?'Configured':'Setup needed';disconnectMail.hidden=!sender;if(!senderEmail.value)senderEmail.value=sender
 metrics.textContent=orders.length+' orders · '+orders.filter(x=>['Confirmed','Paid','Packed'].includes(x.status)).length+' to dispatch'
 codes.textContent=coupons.map(x=>x.code+' −'+x.pct+'%').join(' · ')
 ordersBox.replaceChildren()
 for(let o of orders){let box=document.createElement('details')
 box.dataset.stage=o.status
 box.innerHTML='<summary><strong>#'+shortCode(o.id)+'</strong><span>'+esc(o.name)+'<small>'+esc(o.date.slice(0,10))+'</small></span><span>'+money(o.total)+'</span><em>'+esc(o.status)+'</em><span>⌄</span></summary><p>'+esc([o.method,o.payment,o.email,o.phone,o.address,o.pin,o.code,o.awb].filter(Boolean).join(' · '))+'</p><p>'+o.lines.map(l=>esc(l.name)+' × '+l.n).join(', ')+'</p>'
+let mailLabel=document.createElement('p');mailLabel.textContent='Email for this status · '+o.mailState;box.append(mailLabel);if(sender&&o.mailState!=='Accepted'&&o.status!=='Awaiting payment'){let retry=document.createElement('button');retry.className='buy';retry.textContent='Send current status email';retry.onclick=()=>confirm('Send the current status to the checkout email?')&&act('/api/retry-mail',{id:o.id,status:o.status});box.append(retry)}
 let copyOrder=document.createElement('button');copyOrder.className='buy';copyOrder.textContent='Copy tracking link';copyOrder.onclick=async()=>{let url=location.origin+'/#track='+shortCode(o.id);try{await navigator.clipboard.writeText(url);copyOrder.textContent='Link copied ✓'}catch{prompt('Tracking link',url)}};box.append(copyOrder)
 for(let status of ({Confirmed:['Packed','Cancelled'],Paid:['Packed'],Packed:['Shipped'],Shipped:['Delivered'],'Awaiting payment':['Check payment']}[o.status]||[])){
 let t=document.createElement('button');t.className='cta';t.textContent=status;t.onclick=()=>{if(status==='Check payment')return act('/store/verify',{id:o.id})
