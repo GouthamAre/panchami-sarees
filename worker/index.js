@@ -33,6 +33,7 @@ async function email(o){
 if(!env.RESEND_KEY||!env.FROM_EMAIL)return 'Off'
 try{await remote('https://api.resend.com/emails',{Authorization:'Bearer '+env.RESEND_KEY},{from:env.FROM_EMAIL,to:[o.email],subject:'Panchami Sarees · '+o.status,text:'Order '+o.id+' — ₹'+o.total+' · '+o.status+' '+o.awb+' '+o.url+'\nTrack at '+new URL(r.url).origin+'/#track='+o.id});return 'Sent'}catch{return 'Failed'}}
 async function saveOrder(o,old,extra=[]){
+o.events={...o.events,[o.status]:new Date().toISOString()}
 let raw=JSON.stringify(o)
 let result=await db.batch([q('UPDATE purchases SET data=? WHERE id=? AND data=?',raw,o.id,old),...extra])
 if(!result[0].meta.changes)return bad('Refresh orders and retry')
@@ -85,7 +86,7 @@ let o=JSON.parse(old)
 if(p==='/store/track'){
 let live=''
 if(o.awb&&env.SHIP_TOKEN)try{let t=await remote('https://apiv2.shiprocket.in/v1/external/courier/track/awbs',{Authorization:'Bearer '+env.SHIP_TOKEN},{awbs:[o.awb]});live=(t[o.awb]||t).tracking_data.shipment_track[0].current_status}catch{}
-return json({number:o.id.replaceAll('-','').slice(0,12).toUpperCase(),date:o.date,status:o.status,awb:o.awb,url:o.url,live,total:o.total})}
+return json({number:o.id.replaceAll('-','').slice(0,12).toUpperCase(),date:o.date,events:o.events||{},method:o.method,status:o.status,awb:o.awb,url:o.url,live,total:o.total})}
 if(p==='/store/verify'&&o.status==='Awaiting payment'){
 let a=(await rz('orders/'+o.rz+'/payments')).items.find(x=>x.order_id===o.rz&&x.status==='captured'&&x.amount===Math.round(o.total*100)&&x.currency==='INR')
 if(!a)return bad('Payment not captured yet. Check again later.')
@@ -191,7 +192,32 @@ dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
 @media(max-width:860px){nav{display:none}header{height:78px}header .english{width:108px;height:67px}.notice{font-size:12px;letter-spacing:0}#grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 12px}#hero h1{font-size:clamp(36px,8.7vw,52px)}#hero{height:clamp(420px,65svh,555px)}#heading{font-size:clamp(22px,5.7vw,32px)}#collection{padding-inline:4%}#collection .row{gap:6px}#filt{width:114px;font-size:14px;padding:8px}article h3{font-size:18px}article span{font-size:13px}.heart{top:7px;right:7px}footer.row{gap:8px;font-size:13px;padding:20px 4%}.topbar{flex-wrap:wrap;gap:12px}.topbar h2{width:100%;margin:0 0 6px}.topbar button{margin-left:auto}.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;padding:4px}.tabs button{font-size:13px;padding:12px 1px}.manager #panel,.manager #collection{padding-inline:3.5%}.manager form,details{padding:16px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{width:100%}summary{grid-template-columns:1fr auto 16px;gap:8px}summary span:nth-child(2){grid-row:2}summary em{grid-column:2;grid-row:2}summary span:last-child{grid-column:3;grid-row:1/3}.manager #metrics{font-size:20px}.manager article{padding:8px}.manager .buy{padding:9px;font-size:14px}dialog{width:96%;max-width:96%;padding:18px}.receipt ol{display:flex;flex-direction:column;text-align:left;font-size:14px}.receipt li{padding:9px;border:0;border-left:3px solid #eee}.receipt .done:before{display:inline}.receipt .row{flex-wrap:wrap;gap:4px}}
 @media(max-width:390px){.tabs{grid-template-columns:repeat(3,1fr)}.notice{padding-inline:4%;font-size:11px}.row{gap:8px}#hero .cta{padding:15px 20px}#hero b{font-size:10px}article h3{font-size:16px}.line{flex-wrap:wrap}.line div{min-width:90px}}#detail{position:fixed;inset:0;margin:0;padding:0;border:0;max-width:none;max-height:none;width:100%;height:100dvh;background:#fcf8f4;overflow-y:auto;color:#441323;overscroll-behavior:contain}#detail[open]{animation:pageIn .46s cubic-bezier(.2,.7,.2,1)}@keyframes pageIn{from{opacity:0;transform:translateY(22px)}}.pdnav{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ead9d7;background:#fcf8f4;padding:18px 5vw;position:sticky;top:0;z-index:5;font-size:14px}.word{font:600 26px 'Cormorant Garamond',Georgia;letter-spacing:.06em}.pdwrap{margin:0 auto;max-width:1520px;padding:4vw 6vw 7vw;display:grid;grid-template-columns:1.15fr 1fr;gap:7vw}.photos,.pdinfo{min-width:0}#viewer{height:clamp(390px,69vh,840px);background:#f1e9e3;border-radius:3px;position:relative;overflow:hidden}#detail #large{height:100%;width:100%;max-height:none;object-fit:contain;touch-action:pan-y;user-select:none;cursor:zoom-in;transition:transform .35s ease}#detail #large.magnified{cursor:zoom-out;touch-action:none}#detail .move,#zoomPic,#photoCount{position:absolute;background:#fffaf3eb;color:#4b1424;border:none;z-index:1}#prevPic{left:12px}#nextPic{right:12px;left:auto}#zoomPic{bottom:14px;right:14px;font-size:24px;border-radius:50%;width:44px;height:44px}#photoCount{left:14px;bottom:14px;padding:6px 12px;font-size:13px;border-radius:18px}#thumbs,.previews{display:flex;gap:12px;overflow:auto;padding:6px 3px;margin:10px 0}#thumbs button{flex:none}#thumbs img,.previews img{width:70px;height:86px;display:block;object-fit:cover}#thumbs [aria-current=true]{outline:1px solid #781333;outline-offset:3px}.eyebrow{font:12px Arial;letter-spacing:.19em;text-transform:uppercase;color:#8a3548}.pdinfo{padding-top:4vw}#detail #titleText{font:600 clamp(40px,4.5vw,78px)/1.05 'Cormorant Garamond',Georgia;letter-spacing:-.035em;margin:16px 0}#pdPrice{font:26px Georgia}#availability{font-size:14px}.pdactions{display:flex;gap:12px;margin:26px 0}.pdactions #addDetail{flex:1;background:#59132a;color:white;font-size:17px}.pdactions #save{width:58px;border:1px solid #641831;font-size:26px}.promises{font-size:14px;border-block:1px solid #e1d4cc;padding:10px 0}.promises p{margin:6px 0}#detail details{background:transparent;border:0;border-bottom:1px solid #e1d4cc;border-radius:0;padding:15px 0;margin:0}#detail summary{display:flex;justify-content:space-between;font:21px Georgia;border:0;padding:0}#detail summary:after{content:'+'}#detail details[open] summary:after{content:'−'}.previews>div{flex:none;background:#fcf3ef;padding:8px}.previews img{margin:auto}.previews button{padding:6px;font-size:18px}.previews small{font:12px Arial;letter-spacing:0;text-align:center}.previews{flex-wrap:wrap}#editGallery{width:min(620px,95vw)}#editGallery form{padding:8px}#editGallery input{max-width:100%}
 @media(max-width:760px){.pdnav{font-size:12px;padding:16px 4vw}.word{font-size:18px}.pdwrap{display:block;padding:0 0 32px}#viewer{height:52svh;min-height:300px}#thumbs{padding:6px 5vw}#thumbs img{width:53px;height:65px}.pdinfo{padding:22px 5vw 0}#detail #titleText{font-size:41px;margin:9px 0}#pdPrice{font-size:23px}.pdactions{margin:16px 0}#detail .move{width:39px;height:39px}.pdnav button{min-height:32px}}
-#editDetails{width:min(660px,95vw);padding:24px}#editDetails form{margin:14px 0 0;padding:0;max-width:none;background:none;border:0}.manager label{display:grid;gap:6px;font-size:14px}.manager textarea{width:100%;font:16px/1.5 Arial;color:inherit;border:1px solid #e0bbc2;border-radius:9px;padding:12px;resize:vertical}#info{display:grid;grid-template-columns: minmax(95px,30%) 1fr;gap:14px 16px;line-height:1.6}#info dt{color:#8c4757}#info dd{margin:0;min-width:0}#info dd,#sareeDescription{white-space:pre-wrap;overflow-wrap:anywhere}#sareeDescription{line-height:1.7;color:#69434c}.trackTop{white-space:nowrap;font-size:14px}@media(max-width:1100px){header nav{gap:14px}}@media(max-width:970px){header nav{display:none}}@media(max-width:480px){header{gap:6px}header .row{gap:10px}.trackTop{font-size:12px}#count{margin-left:-9px}}@media(max-width:365px){header .english{width:75px;height:47px}header .row{gap:6px}header svg{width:20px}} </style><svg aria-hidden="true" style="position:absolute;width:0;height:0"><defs><filter id="clean"><feComponentTransfer><feFuncA type="linear" slope="1.3" intercept="-0.24"/></feComponentTransfer></filter></defs></svg>
+#editDetails{width:min(660px,95vw);padding:24px}#editDetails form{margin:14px 0 0;padding:0;max-width:none;background:none;border:0}.manager label{display:grid;gap:6px;font-size:14px}.manager textarea{width:100%;font:16px/1.5 Arial;color:inherit;border:1px solid #e0bbc2;border-radius:9px;padding:12px;resize:vertical}#info{display:grid;grid-template-columns: minmax(95px,30%) 1fr;gap:14px 16px;line-height:1.6}#info dt{color:#8c4757}#info dd{margin:0;min-width:0}#info dd,#sareeDescription{white-space:pre-wrap;overflow-wrap:anywhere}#sareeDescription{line-height:1.7;color:#69434c}.trackTop{white-space:nowrap;font-size:14px}@media(max-width:1100px){header nav{gap:14px}}@media(max-width:970px){header nav{display:none}}@media(max-width:480px){header{gap:6px}header .row{gap:10px}.trackTop{font-size:12px}#count{margin-left:-9px}}@media(max-width:365px){header .english{width:75px;height:47px}header .row{gap:6px}header svg{width:20px}} #trackDialog{position:fixed;margin:0;inset:0;max-height:none;max-width:none;width:100%;height:100dvh;overflow:auto;overscroll-behavior:contain;padding:0 0 calc(38px + env(safe-area-inset-bottom));border-radius:0;color:#421323;background:radial-gradient(ellipse at 17% 14%,#fffdf8,#f8eeeb 80%)}
+#trackDialog[open]{animation:finishIn .42s both}
+.journeyWrap{display:grid;grid-template-columns:minmax(0,.97fr) minmax(0,1.03fr);gap:8%;align-items:center;width:min(1090px,88%);margin:clamp(42px,9vh,120px) auto}
+.trMark{color:#aa7841;font-size:36px}.trMark:after{content:"";display:inline-block;vertical-align:middle;margin-left:12px;width:65px;height:1px;background:#cfb594}
+#journeyTitle,.journeyCard h2,.journeyCard h3{font-family:'Cormorant Garamond',Georgia,serif;font-weight:600;letter-spacing:-.035em}
+#journeyTitle{font-size:clamp(43px,5.2vw,78px);margin:10px 0 32px}
+#trackForm{margin:0;gap:9px}#trackForm label,.trRow,#lastChecked,#trackHint,.journeyCard time{color:#795862}
+#trackForm>div{display:flex;gap:9px}#trackForm input{flex:1;width:0;min-width:0;background:#fffdfa;border-radius:5px;font-size:16px;padding:14px 15px}
+#trackDialog .cta,#courierLink{background:#59132a;color:white;border-radius:5px;padding:15px 22px;white-space:nowrap}
+#trackAlert:not(:empty){margin-top:12px;color:#931635}
+#orderMini{margin-top:24px;border-top:1px solid #e0ceca;padding-top:12px}.trRow{display:flex;align-items:center;gap:12px;min-height:42px;font-size:14px}.trRow strong{margin-left:auto;color:#431321;font-size:16px;overflow-wrap:anywhere}.trRow #trackRef{font-family:monospace;letter-spacing:1px}#copyNum,#refreshStatus{text-decoration:underline;text-underline-offset:4px;color:#791d36;font-size:14px;padding:9px 0}#courierPanel{margin-top:10px;border-top:1px solid #e0ceca;padding-top:10px}#courierLink{display:inline-block;margin-top:8px}#carrierStatus:empty{display:none}
+.journeyCard{background:#fffdf9;border:1px solid #eadbd4;box-shadow:0 18px 70px #59132a0c;border-radius:18px;padding:clamp(24px,3.2vw,46px);animation:finishIn .5s .08s both}.trHead{display:flex;align-items:center;justify-content:space-between;gap:12px}.trHead h2{margin:0;font-size:34px}
+#trackHint{margin:18px 0 0;line-height:1.6}#journeySteps{margin:26px 0 0;list-style:none;padding:0}#journeySteps:empty,#lastChecked:empty{display:none}
+#journeySteps li{position:relative;display:grid;grid-template-columns:45px 1fr;gap:19px;animation:stepIn .5s var(--wait) both}
+#journeySteps li:not(:last-child){padding-bottom:32px}
+#journeySteps li:not(:last-child):before{content:"";position:absolute;left:22px;top:45px;bottom:0;width:1px;background:#e6dad4;transform-origin:top;animation:growLine .6s var(--wait) both}
+#journeySteps li.past:before{background:#a77742;width:2px}
+.stepIcon{width:45px;height:45px;border-radius:50%;display:grid;place-items:center;background:#fffaf6;color:#957e7f;border:1px solid #e4d8d0}
+.stepIcon svg{stroke-linejoin:round;stroke-linecap:round;width:22px;height:22px}
+.past .stepIcon{background:#fbefda;border-color:#dcb980;color:#77431d}
+.present .stepIcon{background:#601329;color:#ffdf9c;border-color:#601329;animation:trPulse 2.3s ease-out 2}
+.future{color:#856e72}.journeyCard h3{margin:7px 0 3px;font-size:25px}.journeyCard time{font-size:13px}.journeyCard p{font-size:15px;line-height:1.5;margin:6px 0 0}.journeyCard p:empty{display:none}
+#lastChecked{margin-top:24px;border-top:1px solid #eee0d8;padding-top:16px;font-size:13px}
+@keyframes growLine{from{transform:scaleY(0)}to{transform:scaleY(1)}}@keyframes stepIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}@keyframes trPulse{from{box-shadow:0 0 0 0 #8e1a4633}to{box-shadow:0 0 0 13px #8e1a4600}}
+@media(max-width:830px){.journeyWrap{display:block;width:min(91%,540px);margin:30px auto}.trMark{display:none}#journeyTitle{font-size:clamp(39px,9vw,52px);margin:0 0 18px}#trackDialog .cta{padding-inline:16px}.journeyCard{margin-top:20px;padding:20px}.trHead h2{font-size:28px}#journeySteps{margin-top:18px}#journeySteps li{gap:14px}#journeySteps li:not(:last-child){padding-bottom:22px}.journeyCard h3{font-size:23px}.trRow{min-height:36px;gap:8px}.trRow #trackRef{font-size:15px}#orderMini{margin-top:16px;padding-top:7px}#lastChecked{margin-top:16px}#trackForm input{padding-inline:10px}}
+@media(prefers-reduced-motion:reduce){#trackDialog[open],.journeyCard,#journeySteps li,#journeySteps li:before,.present .stepIcon{animation:none!important}}#trackBack{justify-self:start;padding:6px 4px}#trackDialog .coTop{gap:6px}</style><svg aria-hidden="true" style="position:absolute;width:0;height:0"><defs><filter id="clean"><feComponentTransfer><feFuncA type="linear" slope="1.3" intercept="-0.24"/></feComponentTransfer></filter></defs></svg>
 <header><a id=brand href="/"><span class="mark english"><img src="/img/English" alt="Panchami Sarees"></span></a><nav><a href="/">Home</a><a href="/#collection" onclick="filterBy('')">All Sarees</a><button onclick="filterBy('Silk')">Silk Sarees</button><button onclick="filterBy('Cotton')">Cotton Sarees</button></nav>
 <div class=row><button class=trackTop onclick="openTrack()">Track order</button><button aria-label=Search onclick="search.hidden=false;search.focus();location.hash='collection'"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg></button><button aria-label=Wishlist onclick="saved=!saved;search.value=filt.value='';render();location.hash='collection'"><svg viewBox="0 0 24 24"><path d="M12 21L3 12C-3 4 7 0 12 6C17 0 27 4 21 12Z"/></svg></button><span id=count hidden></span><button aria-label="Shopping bag" onclick="showBag()"><svg viewBox="0 0 24 24"><path d="M4 7H20L21 22H3Z M8 10V6A4 4 0 0116 6V10"/></svg> <span id=units>0</span></button></div></header>
 <div id=hero><div id=copy><b>THE FESTIVE EDIT</b><h1>Six yards of<br><i>timeless grace</i></h1><a class=cta href="#collection">Explore Collection　 →</a></div><div id=controls><span id=counter></span><button aria-label="Previous slide" onclick="slide(-1)">←</button><button aria-label="Next slide" onclick="slide(1)">→</button></div></div><div hidden id=toast role=status></div>
@@ -206,7 +232,29 @@ dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
 <div class=promises><p>Cash on delivery</p><p>Delivery in Telangana &amp; Andhra Pradesh only</p></div>
 <details open id=specs><summary>Saree details</summary><dl id=info></dl></details>
 <details><summary>How to view the fabric</summary><p>Tap the image to zoom, then drag to see the weave. Tap again to zoom out. Swipe to change photos when several are available.</p></details></div></div></dialog><dialog id=bag><button class=close onclick="bag.close()">×</button><h2>Shopping bag</h2><div id=bagLines></div><h3 id=subtotal></h3><form id=review><input id=promo placeholder="Coupon code (optional)"><button class=cta>Review total & checkout</button></form><p id=summary></p><form hidden id=delivery><h3>Delivery address</h3><input name=name placeholder="Full name" required><input type=email name=email placeholder="Email" required><input name=phone placeholder="10-digit phone" pattern="[0-9]{10}" required><input name=address placeholder="House, street, city or village" required><select required name=state aria-label="Delivery state"><option value="">Choose delivery state</option><option>Telangana</option><option>Andhra Pradesh</option></select><input name=pin inputmode=numeric maxlength=6 pattern="[0-9]{6}" placeholder="PIN code" required><select name=method id=method></select><button class=cta>Place order</button></form></dialog>
-<dialog id=trackDialog><button class=close onclick="trackDialog.close()">×</button><h2>Track order</h2><form id=trackForm><label for=lookup>Order number or tracking link</label><input id=lookup required autocomplete=off placeholder="e.g. 7BT3K 9VH2Q"><button class=cta>Check status</button></form><div id=resultText aria-live=polite></div></dialog><script>
+<dialog id=trackDialog aria-labelledby=journeyTitle>
+<div class=coTop><button type=button id=trackBack>← Back</button><span class=word>PANCHAMI</span><span lang=te>పంచమి</span></div>
+<div class=journeyWrap>
+<div class=journeyIntro>
+<span class=trMark>✧</span>
+<h1 id=journeyTitle>Track your order</h1>
+<form id=trackForm>
+<label for=lookup>Order number or tracking link</label>
+<div><input id=lookup required autocomplete=off autocapitalize=characters spellcheck=false placeholder="Enter order number"><button class=cta>Track →</button></div></form>
+<div id=trackAlert role=status></div>
+<div id=orderMini hidden>
+<div class=trRow>Order number <strong id=trackRef></strong><button id=copyNum>Copy</button></div>
+<div class=trRow>Order total <strong id=trackTotal></strong></div>
+<div id=courierPanel hidden><div class=trRow>Courier number <strong id=waybill></strong></div><p id=carrierStatus></p><a id=courierLink target=_blank rel="noopener noreferrer">Track with courier ↗</a></div>
+<button hidden id=checkPayment class=cta>Check payment</button>
+</div>
+</div>
+<div class=journeyCard>
+<div class=trHead><h2>Order journey</h2><button id=refreshStatus hidden>↻ Refresh</button></div>
+<div id=trackHint>Enter your order number to see your progress.</div>
+<ol id=journeySteps></ol>
+<div id=lastChecked role=status></div>
+</div></div></dialog><script>
 let admin=true,key=window.access,saved=false,items=[],likes=JSON.parse(localStorage.likes||'[]')
 hero.hidden=admin;panel.hidden=!admin;login.hidden=true;manage.hidden=false;delete window.access
 const demo=['Emerald Banarasi','Rose Organza','Indigo Kanjivaram','Ivory Kasavu'].map((name,i)=>({name,id:'d'+i,fabric:['Silk','Organza','Silk','Cotton'][i],price:[5490,2990,6490,1890][i],demo:true,qty:5}))
@@ -337,21 +385,75 @@ cart={};badge();localStorage.lastOrder=o.id;bag.close();delivery.reset();lookup.
 if(o.rz){let s=document.createElement('script');s.src='https://checkout.razorpay.com/v1/checkout.js';s.onload=()=>new Razorpay({key:o.key,amount:o.amount,currency:'INR',order_id:o.rz,name:'Panchami Sarees',handler:()=>statusCheck(true)}).open();s.onerror=()=>alert('Payment unavailable. Keep your order ID.');trackDialog.close();document.head.append(s)}
 load()}catch(e){alert(e.message)}finally{btn.disabled=false}}
 function shortCode(v){return v.replaceAll('-','').slice(0,12).toUpperCase()}
-function openTrack(){trackDialog.showModal();if(lookup.value)statusCheck();else lookup.focus()}
+let trackTimer,requestIndex=0,activeCode='',lastStatus='',previousData='',polling=false
+const stepInfo={
+'Confirmed':['Order confirmed','We’ve received your order.','M5 12l5 5L20 6'],
+'Paid':['Payment received','Your order is confirmed.','M5 12l5 5L20 6'],
+'Packed':['Packed','Your sarees are packed and ready for pickup.','M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4M12 11v10M7 5l9 4'],
+'Shipped':['Shipped','Your parcel has been handed to the courier.','M2 17V5h12v12H8M14 9h5l3 5v3h-2M14 17h2M8 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0'],
+'Delivered':['Delivered','Your order has been delivered.','M3 11l9-8 9 8M5 10v11h14V10M9 14l2 2 4-4'],
+'Cancelled':['Order cancelled','This order will not be shipped.','M6 6l12 12M6 18L18 6'],
+'Awaiting payment':['Awaiting payment','We’re waiting for payment confirmation.','M3 5h18v14H3zM3 10h18M6 15h4']}
+function drawJourney(o){
+let first=o.status==='Paid'||o.events?.Paid?'Paid':'Confirmed'
+let flow=o.status==='Cancelled'?['Confirmed','Cancelled']:o.status==='Awaiting payment'?['Awaiting payment','Confirmed','Packed','Shipped','Delivered']:[first,'Packed','Shipped','Delivered']
+let index=flow.indexOf(o.status)
+journeySteps.replaceChildren()
+flow.forEach((step,i)=>{
+let [title,note,path]=stepInfo[step],li=document.createElement('li')
+li.className=i<index?'past':i===index?'present':'future'
+if(i===index)li.setAttribute('aria-current','step')
+li.style.setProperty('--wait',(lastStatus?i===index?80:0:i*110)+'ms')
+li.innerHTML='<span class=stepIcon><svg viewBox="0 0 24 24" aria-hidden=true><path d="'+path+'"/></svg></span><div><h3>'+title+'</h3><time></time><p></p></div>'
+let date=o.events?.[step]||(step==='Confirmed'&&o.method!=='Razorpay'||step==='Awaiting payment'?o.date:null)
+let stamp=li.querySelector('time');stamp.hidden=!date||i>index
+if(date)stamp.textContent=new Date(date).toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST'
+if(i===index)li.querySelector('p').textContent=note
+journeySteps.append(li)})
+lastStatus=o.status}
+function clearTracker(){
+clearTimeout(trackTimer);requestIndex++;activeCode=lastStatus=previousData='';polling=false
+orderMini.hidden=refreshStatus.hidden=true;trackHint.hidden=false;journeySteps.replaceChildren()
+trackAlert.textContent=lastChecked.textContent='';copyNum.textContent='Copy'}
+function openTrack(){
+if(!trackDialog.open){trackDialog.showModal();trackDialog.scrollTop=0}
+if(lookup.value.trim())statusCheck();else lookup.focus()}
 trackForm.onsubmit=e=>{e.preventDefault();statusCheck()}
-lookup.oninput=()=>resultText.replaceChildren()
-async function statusCheck(verify=false){
+lookup.oninput=clearTracker
+trackBack.onclick=()=>trackDialog.close()
+trackDialog.onclose=()=>{clearTracker();if(location.hash.startsWith('#track='))history.replaceState(null,'',location.pathname)}
+copyNum.onclick=async()=>{try{await navigator.clipboard.writeText(trackRef.textContent);copyNum.textContent='Copied ✓'}catch{lookup.select()}}
+refreshStatus.onclick=()=>statusCheck()
+checkPayment.onclick=()=>statusCheck(true)
+function scheduleTracking(){
+clearTimeout(trackTimer)
+if(trackDialog.open&&activeCode&&!document.hidden&&polling)trackTimer=setTimeout(()=>statusCheck(false,true),10000)}
+document.addEventListener('visibilitychange',()=>{clearTimeout(trackTimer);if(!document.hidden&&trackDialog.open&&activeCode&&polling)statusCheck(false,true)})
+async function statusCheck(verify=false,quiet=false){
 if(!trackDialog.open)trackDialog.showModal()
-let id=lookup.value.trim();resultText.textContent='Checking your order…'
-try{if(verify)await api('/store/verify',{id})
-let o=await api('/store/track',{id});if(lookup.value.trim()!==id)return
-lookup.value=o.number
-let steps=['Confirmed','Packed','Shipped','Delivered'],index=steps.indexOf(o.status==='Paid'?'Confirmed':o.status)
-resultText.innerHTML='<div class=receipt><div class=row><strong>'+esc(o.number)+'</strong><button id=copyNum>Copy number</button></div><p>'+esc(o.status)+' · '+money(o.total)+' · '+new Date(o.date).toLocaleDateString('en-IN')+'</p>'+(index<0?'':'<ol>'+steps.map((s,i)=>'<li class="'+(i<=index?'done':'')+'">'+s+'</li>').join('')+'</ol>')+(o.awb?'<p>Courier number · '+esc(o.awb)+' '+esc(o.live)+'</p>':'')+'</div>'
-document.getElementById('copyNum').onclick=async e=>{try{await navigator.clipboard.writeText(o.number);e.target.textContent='Copied ✓'}catch{lookup.select()}}
-if(o.url){let a=document.createElement('a');a.textContent=' → Courier tracking';a.href=o.url;a.target='_blank';a.rel='noopener';resultText.append(a)}
-if(o.status==='Awaiting payment'){let t=document.createElement('button');t.textContent='Check payment';t.onclick=()=>statusCheck(true);resultText.append(document.createElement('br'),t)}
-}catch(e){resultText.textContent=e.message}}
+let id=lookup.value.trim()
+if(id!==activeCode)clearTracker()
+clearTimeout(trackTimer)
+let token=++requestIndex
+if(!id){lookup.focus();return}
+if(!quiet)trackAlert.textContent='Checking your order…'
+try{
+if(verify)await api('/store/verify',{id})
+let o=await api('/store/track',{id})
+if(token!==requestIndex||!trackDialog.open)return
+lookup.value=activeCode=o.number
+orderMini.hidden=refreshStatus.hidden=false;trackHint.hidden=true
+trackAlert.textContent=''
+trackRef.textContent=o.number;trackTotal.textContent=money(o.total)
+courierPanel.hidden=!o.awb;waybill.textContent=o.awb||'';carrierStatus.textContent=o.live||''
+courierLink.hidden=!o.url;if(o.url)courierLink.href=o.url
+checkPayment.hidden=o.status!=='Awaiting payment'
+polling=!['Delivered','Cancelled'].includes(o.status)
+let next=JSON.stringify([o.number,o.status,o.events])
+if(next!==previousData){drawJourney(o);previousData=next}
+lastChecked.textContent=polling?'Updates automatically every 10 seconds':stepInfo[o.status][0]
+}catch(err){if(token===requestIndex)trackAlert.textContent=quiet?'Connection interrupted. Retrying…':err.message}
+finally{if(token===requestIndex)scheduleTracking()}}
 lookup.value=location.hash.startsWith('#track=')?location.hash.slice(7):localStorage.lastOrder||''
 function hashTrack(){if(location.hash.startsWith('#track=')){lookup.value=location.hash.slice(7);statusCheck()}}
 window.addEventListener('hashchange',hashTrack);hashTrack()
