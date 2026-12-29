@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS product_details (id TEXT PRIMARY KEY, data TEXT NOT NULL);
