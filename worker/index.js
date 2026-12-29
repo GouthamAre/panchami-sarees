@@ -9,7 +9,7 @@ const db=env.DB,q=(sql,...v)=>db.prepare(sql).bind(...v),json=o=>reply(JSON.stri
 async function catalogue(){
 let a=[],cursor;do{let l=await b.list({include:['customMetadata'],cursor});a.push(...l.objects.map(o=>({id:o.key,...o.customMetadata})));cursor=l.truncated?l.cursor:null}while(cursor)
 let stock=new Map((await db.prepare("SELECT * FROM inventory").all()).results.map(x=>[x.id,x.qty]))
-return a.reverse().map(x=>({...x,qty:stock.get(x.id)??0}))}
+return a.filter(x=>!x.id.startsWith("gallery-")).reverse().map(x=>({...x,qty:stock.get(x.id)??0}))}
 if(p==='/list')return json(await catalogue())
 let pay=!!(env.RZ_ID&&env.RZ_SECRET)
 if(p==='/options')return json({pay,cod:env.COD==='yes'})
@@ -86,18 +86,31 @@ let hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Text
 if(hash!=='8e43e9bd2355f7a6081a6d20e98eb6382f155d9bd9b20040cd37c9e7ed62c2f1')return reply('Incorrect password',403)
 if(k==='login')return page(html)
 if(['dashboard','stock','coupon','update'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
-if(r.method==='DELETE'){await q('UPDATE inventory SET qty=0 WHERE id=?',k).run();await b.delete(k);return reply('')}
+const extras=x=>(x?.customMetadata?.gallery||'').split(',').filter(v=>/^gallery-[a-f0-9-]+$/.test(v))
+if(r.method==='DELETE'){
+let old=await b.head(k)
+await q('UPDATE inventory SET qty=0 WHERE id=?',k).run();await b.delete(k);for(let v of extras(old))await b.delete(v);return reply('')}
 if(r.method==='POST'){
-let f=await r.formData(),file=f.get('photo'),name=f.get('name'),price=f.get('price'),fabric=f.get('fabric')
-if(!file||!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10000000)return reply('Choose a JPG, PNG or WebP under 10 MB',400)
-if(k!=='logo'&&(!name||name.length>80||!(+price>0)||!fabric||fabric.length>40))return reply('Check product details',400)
-let id=k==='logo'?k:Date.now()+'-'+crypto.randomUUID(),qty=Number(f.get('qty'))
-if(k!=='logo'){if(!Number.isInteger(qty)||qty<0||qty>99999||!Number.isInteger(+price)||+price>10000000)return bad('Check price and quantity')
-await q('INSERT INTO inventory VALUES (?,?)',id,qty).run()}
-await b.put(id,file.stream(),{httpMetadata:{contentType:file.type},customMetadata:k==='logo'?{}:{name,price:String(+price),fabric}})
+if(+r.headers.get('content-length')>32000000)return bad('Use up to 30 MB of photos')
+let f=await r.formData(),files=f.getAll('photo'),edit=k.startsWith('photos/'),logo=k==='logo'
+if(!files.length||files.length>(logo?1:8)||files.some(file=>!['image/jpeg','image/png','image/webp'].includes(file.type)||!file.size||file.size>10000000)||files.reduce((n,x)=>n+x.size,0)>30000000)return bad('Select up to 8 JPG, PNG or WebP photos, 10 MB each and 30 MB total.')
+let id=edit?k.slice(7):logo?k:Date.now()+'-'+crypto.randomUUID()
+let old=edit?await b.head(id):null
+if(edit&&!old?.customMetadata?.name)return bad('Product no longer available')
+let {name,price,fabric}=edit?old.customMetadata:Object.fromEntries(f),qty=Number(f.get('qty'))
+if(!logo&&!edit){
+if(!name||name.length>80||!fabric||fabric.length>40||!Number.isInteger(qty)||qty<0||qty>99999||!Number.isInteger(+price)||+price<1||+price>10000000)return bad('Check product details')}
+let gallery=[]
+async function putPhoto(key,file,customMetadata){await b.put(key,file.stream(),{httpMetadata:{contentType:file.type},customMetadata})}
+try{
+for(let file of files.slice(1)){let v='gallery-'+crypto.randomUUID();await putPhoto(v,file,{});gallery.push(v)}
+if(!edit&&!logo)await q('INSERT INTO inventory VALUES (?,?)',id,qty).run()
+await putPhoto(id,files[0],logo?{}:{name,price:String(+price),fabric,gallery:gallery.join(','),revision:crypto.randomUUID()})
+}catch{for(let v of gallery)await b.delete(v);if(!edit&&!logo)await q('DELETE FROM inventory WHERE id=?',id).run();return bad('Photos could not be saved. Please retry.')}
+for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
-if(p!=='/')return reply('Not found',404)
+if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
 return page(shop)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
@@ -157,15 +170,23 @@ dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
 .manager header,.manager .notice,.manager footer,.manager article .heart,.manager article>button:first-of-type+.buy,.manager article>span+.buy{display:none}.manager{background:#f8f4f2;color:#401623}.manager #panel,.manager #collection{max-width:1220px;margin:auto;padding:28px 5% 0}.manager #collection{padding-top:0}.manager #manage{max-width:none;padding-bottom:20px}.topbar h2{margin-right:auto;font-size:clamp(28px,3.6vw,46px)}.tabs,.filters{display:flex;gap:8px;margin:20px 0}.tabs{background:#fff;border:1px solid #efe2de;padding:6px;border-radius:14px}.tabs button{flex:1;padding:14px 6px;border-radius:10px}.tabs .chosen{color:white;background:#750020}.filters input{flex:1}.manager form,details,#empty,#auth{background:white;border:1px solid #eedfdf;border-radius:16px;padding:24px}.manager form{max-width:640px;margin:24px auto}.manager form input{width:100%;border-radius:9px}.manager form h3{font-size:30px}.manager .cta,#auth .cta{border-radius:9px}.manager details .cta{margin:10px 6px 0 0}.manager article{background:white;padding:12px;border-radius:14px}.manager article .cta{width:100%;padding:12px}.manager #search{display:block!important}summary{display:grid;grid-template-columns:1.1fr 1.8fr 1fr 1fr 18px;gap:12px;align-items:center}summary strong{font-family:monospace;font-size:16px}summary small{letter-spacing:0;color:#826a70;font-size:13px}summary em{background:#faeff0;border-radius:30px;text-align:center;font:13px Arial;padding:9px}details[open] summary{border-bottom:1px solid #ecdede;padding-bottom:16px}details[open] summary span:last-child{transform:rotate(180deg)}#empty{text-align:center}
 @media(max-width:1000px){nav{gap:16px;font-size:14px}header{padding-inline:4%}#grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:860px){nav{display:none}header{height:78px}header .english{width:108px;height:67px}.notice{font-size:12px;letter-spacing:0}#grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 12px}#hero h1{font-size:clamp(36px,8.7vw,52px)}#hero{height:clamp(420px,65svh,555px)}#heading{font-size:clamp(22px,5.7vw,32px)}#collection{padding-inline:4%}#collection .row{gap:6px}#filt{width:114px;font-size:14px;padding:8px}article h3{font-size:18px}article span{font-size:13px}.heart{top:7px;right:7px}footer.row{gap:8px;font-size:13px;padding:20px 4%}.topbar{flex-wrap:wrap;gap:12px}.topbar h2{width:100%;margin:0 0 6px}.topbar button{margin-left:auto}.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;padding:4px}.tabs button{font-size:13px;padding:12px 1px}.manager #panel,.manager #collection{padding-inline:3.5%}.manager form,details{padding:16px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{width:100%}summary{grid-template-columns:1fr auto 16px;gap:8px}summary span:nth-child(2){grid-row:2}summary em{grid-column:2;grid-row:2}summary span:last-child{grid-column:3;grid-row:1/3}.manager #metrics{font-size:20px}.manager article{padding:8px}.manager .buy{padding:9px;font-size:14px}dialog{width:96%;max-width:96%;padding:18px}.receipt ol{display:flex;flex-direction:column;text-align:left;font-size:14px}.receipt li{padding:9px;border:0;border-left:3px solid #eee}.receipt .done:before{display:inline}.receipt .row{flex-wrap:wrap;gap:4px}}
-@media(max-width:390px){.tabs{grid-template-columns:repeat(3,1fr)}.notice{padding-inline:4%;font-size:11px}.row{gap:8px}#hero .cta{padding:15px 20px}#hero b{font-size:10px}article h3{font-size:16px}.line{flex-wrap:wrap}.line div{min-width:90px}}</style><svg aria-hidden="true" style="position:absolute;width:0;height:0"><defs><filter id="clean"><feComponentTransfer><feFuncA type="linear" slope="1.3" intercept="-0.24"/></feComponentTransfer></filter></defs></svg>
+@media(max-width:390px){.tabs{grid-template-columns:repeat(3,1fr)}.notice{padding-inline:4%;font-size:11px}.row{gap:8px}#hero .cta{padding:15px 20px}#hero b{font-size:10px}article h3{font-size:16px}.line{flex-wrap:wrap}.line div{min-width:90px}}#detail{position:fixed;inset:0;margin:0;padding:0;border:0;max-width:none;max-height:none;width:100%;height:100dvh;background:#fcf8f4;overflow-y:auto;color:#441323;overscroll-behavior:contain}#detail[open]{animation:pageIn .46s cubic-bezier(.2,.7,.2,1)}@keyframes pageIn{from{opacity:0;transform:translateY(22px)}}.pdnav{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ead9d7;background:#fcf8f4;padding:18px 5vw;position:sticky;top:0;z-index:5;font-size:14px}.word{font:600 26px 'Cormorant Garamond',Georgia;letter-spacing:.06em}.pdwrap{margin:0 auto;max-width:1520px;padding:4vw 6vw 7vw;display:grid;grid-template-columns:1.15fr 1fr;gap:7vw}.photos,.pdinfo{min-width:0}#viewer{height:clamp(390px,69vh,840px);background:#f1e9e3;border-radius:3px;position:relative;overflow:hidden}#detail #large{height:100%;width:100%;max-height:none;object-fit:contain;touch-action:pan-y;user-select:none;cursor:zoom-in;transition:transform .35s ease}#detail #large.magnified{cursor:zoom-out;touch-action:none}#detail .move,#zoomPic,#photoCount{position:absolute;background:#fffaf3eb;color:#4b1424;border:none;z-index:1}#prevPic{left:12px}#nextPic{right:12px;left:auto}#zoomPic{bottom:14px;right:14px;font-size:24px;border-radius:50%;width:44px;height:44px}#photoCount{left:14px;bottom:14px;padding:6px 12px;font-size:13px;border-radius:18px}#thumbs,.previews{display:flex;gap:12px;overflow:auto;padding:6px 3px;margin:10px 0}#thumbs button{flex:none}#thumbs img,.previews img{width:70px;height:86px;display:block;object-fit:cover}#thumbs [aria-current=true]{outline:1px solid #781333;outline-offset:3px}.eyebrow{font:12px Arial;letter-spacing:.19em;text-transform:uppercase;color:#8a3548}.pdinfo{padding-top:4vw}#detail #titleText{font:600 clamp(40px,4.5vw,78px)/1.05 'Cormorant Garamond',Georgia;letter-spacing:-.035em;margin:16px 0}#pdPrice{font:26px Georgia}#availability{font-size:14px}.pdactions{display:flex;gap:12px;margin:26px 0}.pdactions #addDetail{flex:1;background:#59132a;color:white;font-size:17px}.pdactions #save{width:58px;border:1px solid #641831;font-size:26px}.promises{font-size:14px;border-block:1px solid #e1d4cc;padding:10px 0}.promises p{margin:6px 0}#detail details{background:transparent;border:0;border-bottom:1px solid #e1d4cc;border-radius:0;padding:15px 0;margin:0}#detail summary{display:flex;justify-content:space-between;font:21px Georgia;border:0;padding:0}#detail summary:after{content:'+'}#detail details[open] summary:after{content:'−'}.previews>div{flex:none;background:#fcf3ef;padding:8px}.previews img{margin:auto}.previews button{padding:6px;font-size:18px}.previews small{font:12px Arial;letter-spacing:0;text-align:center}.previews{flex-wrap:wrap}#editGallery{width:min(620px,95vw)}#editGallery form{padding:8px}#editGallery input{max-width:100%}
+@media(max-width:760px){.pdnav{font-size:12px;padding:16px 4vw}.word{font-size:18px}.pdwrap{display:block;padding:0 0 32px}#viewer{height:52svh;min-height:300px}#thumbs{padding:6px 5vw}#thumbs img{width:53px;height:65px}.pdinfo{padding:22px 5vw 0}#detail #titleText{font-size:41px;margin:9px 0}#pdPrice{font-size:23px}.pdactions{margin:16px 0}#detail .move{width:39px;height:39px}.pdnav button{min-height:32px}}
+</style><svg aria-hidden="true" style="position:absolute;width:0;height:0"><defs><filter id="clean"><feComponentTransfer><feFuncA type="linear" slope="1.3" intercept="-0.24"/></feComponentTransfer></filter></defs></svg>
 <div class=notice><span>Cash on delivery available</span><button onclick="openTrack()">Track order ↗</button></div><header><a id=brand href="/"><span class="mark english"><img src="/img/English" alt="Panchami Sarees"></span></a><nav><a href="/">Home</a><a href="/#collection" onclick="filterBy('')">All Sarees</a><button onclick="filterBy('Silk')">Silk Sarees</button><button onclick="filterBy('Cotton')">Cotton Sarees</button></nav>
 <div class=row><button aria-label=Search onclick="search.hidden=false;search.focus();location.hash='collection'"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg></button><button aria-label=Wishlist onclick="saved=!saved;search.value=filt.value='';render();location.hash='collection'"><svg viewBox="0 0 24 24"><path d="M12 21L3 12C-3 4 7 0 12 6C17 0 27 4 21 12Z"/></svg></button><span id=count hidden></span><button aria-label="Shopping bag" onclick="showBag()"><svg viewBox="0 0 24 24"><path d="M4 7H20L21 22H3Z M8 10V6A4 4 0 0116 6V10"/></svg> <span id=units>0</span></button></div></header>
 <div id=hero><div id=copy><b>THE FESTIVE EDIT</b><h1>Six yards of<br><i>timeless grace</i></h1><a class=cta href="#collection">Explore Collection　 →</a></div><div id=controls><span id=counter></span><button aria-label="Previous slide" onclick="slide(-1)">←</button><button aria-label="Next slide" onclick="slide(1)">→</button></div></div><div hidden id=toast role=status></div>
 <section hidden id=panel><div class="row topbar"><h2>Store dashboard</h2><a href="/" target=_blank>View shop ↗</a><button onclick="location.reload()">Sign out</button></div><form id=login><input required type=password placeholder="Admin password" id=pw><button class=cta>Sign in</button></form>
-<div hidden id=manage><div class=tabs id=tabs><button data-view=orderPane>Orders</button><button data-view=collection>Stock</button><button data-view=product>Add saree</button><button data-view=couponForm>Coupons</button><button data-view=logoform>Logo</button></div><div id=orderPane><div class=row><h3 id=metrics></h3><button onclick="dashboard()">Refresh ↻</button></div><div class=filters><input id=findOrder type=search placeholder="Order number, customer or phone"><select id=stage><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option><option>Paid</option><option>Awaiting payment</option></select></div><div id=ordersBox></div><p id=empty>Loading orders…</p></div><form id=couponForm><h3>Coupons</h3><div id=codes></div><input id=couponName placeholder="Code, e.g. FESTIVE" required><input id=percent type=number min=0 max=90 placeholder="Percent off · 0 removes code" required><button class=cta>Save coupon</button></form><form id=product><h3>Add a saree</h3><input required name=name maxlength=80 placeholder="Saree name"><input required name=fabric maxlength=40 placeholder="Fabric, e.g. Silk"><input required name=price type=number min=1 placeholder="Price in ₹"><input required type=file accept="image/jpeg,image/png,image/webp" name=photo><label>Available pieces <input required name=qty type=number value=1 min=0 max=99999></label><button class=cta>Publish saree</button></form><form id=logoform><h3>Store logo</h3><input required type=file name=photo accept="image/jpeg,image/png,image/webp"><button class=cta>Update logo</button></form></div></section>
+<dialog id=editGallery><button class=close onclick="editGallery.close()">×</button><h3 id=editName></h3><p id=editStatus></p><form id=photoEdit><fieldset id=editFields style="border:0;padding:0;min-width:0"><label>Add photos · up to 8<input type=file multiple accept="image/jpeg,image/png,image/webp" id=editPhotos></label><div class=previews id=editPreview></div><button class=cta>Save photos</button></fieldset></form></dialog><div hidden id=manage><div class=tabs id=tabs><button data-view=orderPane>Orders</button><button data-view=collection>Stock</button><button data-view=product>Add saree</button><button data-view=couponForm>Coupons</button><button data-view=logoform>Logo</button></div><div id=orderPane><div class=row><h3 id=metrics></h3><button onclick="dashboard()">Refresh ↻</button></div><div class=filters><input id=findOrder type=search placeholder="Order number, customer or phone"><select id=stage><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option><option>Paid</option><option>Awaiting payment</option></select></div><div id=ordersBox></div><p id=empty>Loading orders…</p></div><form id=couponForm><h3>Coupons</h3><div id=codes></div><input id=couponName placeholder="Code, e.g. FESTIVE" required><input id=percent type=number min=0 max=90 placeholder="Percent off · 0 removes code" required><button class=cta>Save coupon</button></form><form id=product><h3>Add a saree</h3><input required name=name maxlength=80 placeholder="Saree name"><input required name=fabric maxlength=40 placeholder="Fabric, e.g. Silk"><input required name=price type=number min=1 placeholder="Price in ₹"><label>Saree photos · first image is the cover<input type=file multiple accept="image/jpeg,image/png,image/webp" id=newPhotos></label><div>Up to 8 photos · 10 MB each · 30 MB total</div><div class=previews id=newPreview></div><label>Available pieces <input required name=qty type=number value=1 min=0 max=99999></label><button class=cta>Publish saree</button></form><form id=logoform><h3>Store logo</h3><input required type=file name=photo accept="image/jpeg,image/png,image/webp"><button class=cta>Update logo</button></form></div></section>
 <main id=collection><input hidden placeholder="Search sarees" id=search oninput="render()"><div class=row><h2 id=heading>Our Collection</h2><select aria-label="Filter by fabric" onchange="render()" id=filt></select></div><div id=grid></div></main>
-<footer class=row><a href="/" class="mark telugu"><img src="/img/Telugu" alt="పంచమి చీరలు"></a> <button onclick="openTrack()">Track order</button><a href="#">Back to top ↑</a></footer><dialog id=detail><button style="float:right;font-size:26px" onclick="detail.close()">×</button><div id=viewer><img id=large alt="Saree close-up" title="Click to zoom"><button class=move aria-label="Previous saree" onclick="browse(-1)">‹</button><button class=move aria-label="Next saree" onclick="browse(1)">›</button></div><h3 id=titleText></h3><p id=info></p><button id=addDetail class=buy></button><button class=cta id=save></button></dialog>
-<dialog id=bag><button class=close onclick="bag.close()">×</button><h2>Shopping bag</h2><div id=bagLines></div><h3 id=subtotal></h3><form id=review><input id=promo placeholder="Coupon code (optional)"><button class=cta>Review total & checkout</button></form><p id=summary></p><form hidden id=delivery><h3>Delivery address</h3><input name=name placeholder="Full name" required><input type=email name=email placeholder="Email" required><input name=phone placeholder="10-digit phone" pattern="[0-9]{10}" required><input name=address placeholder="House, street, city or village" required><select required name=state aria-label="Delivery state"><option value="">Choose delivery state</option><option>Telangana</option><option>Andhra Pradesh</option></select><input name=pin inputmode=numeric maxlength=6 pattern="[0-9]{6}" placeholder="PIN code" required><select name=method id=method></select><button class=cta>Place order</button></form></dialog>
+<footer class=row><a href="/" class="mark telugu"><img src="/img/Telugu" alt="పంచమి చీరలు"></a> <button onclick="openTrack()">Track order</button><a href="#">Back to top ↑</a></footer><dialog id=detail aria-labelledby=titleText>
+<div class=pdnav><button id=backShop>← Collection</button><a href="/" class=word>PANCHAMI</a><button id=shareLook>Copy link ↗</button></div>
+<div class=pdwrap><div class=photos><div id=viewer><img id=large draggable=false alt=""><button id=prevPic class=move aria-label="Previous photo">‹</button><button id=nextPic class=move aria-label="Next photo">›</button><button id=zoomPic aria-label="Zoom photo">＋</button><span id=photoCount></span></div><div id=thumbs></div></div>
+<div class=pdinfo><div class=eyebrow id=weaveName></div><h1 id=titleText></h1><div id=pdPrice></div><p id=availability></p>
+<div class=pdactions><button id=addDetail class=cta></button><button id=save aria-label="Save to wishlist"></button></div>
+<div class=promises><p>Cash on delivery</p><p>Delivery in Telangana &amp; Andhra Pradesh only</p></div>
+<details open><summary>Saree details</summary><p id=info></p></details>
+<details><summary>How to view the fabric</summary><p>Tap the image to zoom, then drag to see the weave. Tap again to zoom out. Swipe to change photos when several are available.</p></details></div></div></dialog><dialog id=bag><button class=close onclick="bag.close()">×</button><h2>Shopping bag</h2><div id=bagLines></div><h3 id=subtotal></h3><form id=review><input id=promo placeholder="Coupon code (optional)"><button class=cta>Review total & checkout</button></form><p id=summary></p><form hidden id=delivery><h3>Delivery address</h3><input name=name placeholder="Full name" required><input type=email name=email placeholder="Email" required><input name=phone placeholder="10-digit phone" pattern="[0-9]{10}" required><input name=address placeholder="House, street, city or village" required><select required name=state aria-label="Delivery state"><option value="">Choose delivery state</option><option>Telangana</option><option>Andhra Pradesh</option></select><input name=pin inputmode=numeric maxlength=6 pattern="[0-9]{6}" placeholder="PIN code" required><select name=method id=method></select><button class=cta>Place order</button></form></dialog>
 <dialog id=trackDialog><button class=close onclick="trackDialog.close()">×</button><h2>Track order</h2><form id=trackForm><label for=lookup>Order number or tracking link</label><input id=lookup required autocomplete=off placeholder="e.g. 7BT3K 9VH2Q"><button class=cta>Check status</button></form><div id=resultText aria-live=polite></div></dialog><script>
 let admin=true,key=window.access,saved=false,items=[],likes=JSON.parse(localStorage.likes||'[]')
 hero.hidden=admin;panel.hidden=!admin;login.hidden=true;manage.hidden=false;delete window.access
@@ -176,7 +197,7 @@ if(!admin&&load.last===JSON.stringify(a))return
 load.last=JSON.stringify(a)
 if(a.some(x=>x.id==='logo'))brand.innerHTML='<img alt="Panchami Sarees" src="/img/logo?v='+Date.now()+'">'
 items=a.filter(x=>x.id!=='logo');if(!items.length)items=demo
-if(!admin)slide(0);let old=filt.value;filt.replaceChildren(new Option('All fabrics',''));for(let f of new Set(['Silk','Cotton',...items.map(x=>x.fabric)]))filt.add(new Option(f,f));filt.value=old;render()}
+if(!admin)slide(0);let old=filt.value;filt.replaceChildren(new Option('All fabrics',''));for(let f of new Set(['Silk','Cotton',...items.map(x=>x.fabric)]))filt.add(new Option(f,f));filt.value=old;render();if(initialProduct){initialProduct=false;routeProduct()}}
 function filterBy(f){saved=false;search.value='';filt.value=f;render();location.hash='collection'}
 let pos=0,active=0,timer,startX,original=copy.innerHTML
 function slide(n){
@@ -190,13 +211,57 @@ if(x){copy.querySelector('b').textContent=(x.demo?'SAMPLE · ':'')+x.fabric.toUp
 copy.querySelector('h1').textContent=x.name
 let link=copy.querySelector('a');link.textContent='View saree  →';link.onclick=e=>{e.preventDefault();saved=false;search.value=filt.value='';render();grid.querySelectorAll('img')[pos-1].click()}}
 if(n)copy.animate([{opacity:0,transform:'translateY(16px)'},{opacity:1,transform:'none'}],350)}
-function browse(n){let pics=grid.querySelectorAll('img');if(pics.length)pics[(active+n+pics.length)%pics.length].click()}
-for(let area of [hero,viewer]){
-area.ontouchstart=e=>startX=e.touches[0].clientX
-area.ontouchend=e=>{let dx=startX-e.changedTouches[0].clientX;if(Math.abs(dx)>60)(area===hero?slide:browse)(Math.sign(dx))}}
-large.onclick=e=>{large.style.transformOrigin=e.offsetX+'px '+e.offsetY+'px';large.classList.toggle('zoom')}
-large.onmousemove=e=>{if(large.classList.contains('zoom'))large.style.transformOrigin=e.offsetX+'px '+e.offsetY+'px'}
-document.onkeydown=e=>{if(detail.open&&['ArrowRight','ArrowLeft'].includes(e.key))browse(e.key==='ArrowRight'?1:-1)}
+function browse(n){if(current&&pictures(current).length>1)showPhoto(photoIndex+n,n)}
+function pictures(x){return [x.id,...(x.gallery||'').split(',').filter(Boolean)]}
+let current=null,photoIndex=0,zoomed=false,dx=0,dy=0,gesture=null,oldTitle=document.title
+const noMotion=matchMedia('(prefers-reduced-motion: reduce)')
+function transformPic(){let w=large.clientWidth,h=large.clientHeight
+dx=Math.max(-w*.8,Math.min(w*.8,dx));dy=Math.max(-h*.8,Math.min(h*.8,dy))
+large.style.transform=zoomed?'translate3d('+dx+'px,'+dy+'px,0) scale(2.6)':'none'}
+function zoomAt(x,y){
+zoomed=!zoomed;large.classList.toggle('magnified',zoomed);large.style.transition=''
+let b=viewer.getBoundingClientRect();dx=x?(b.left+b.width/2-x)*1.6:0;dy=y?(b.top+b.height/2-y)*1.6:0
+zoomPic.textContent=zoomed?'−':'＋';zoomPic.setAttribute('aria-label',zoomed?'Zoom out':'Zoom photo');transformPic()}
+function showPhoto(i,direction=0){
+if(zoomed)zoomAt()
+let ids=pictures(current),n=ids.length;photoIndex=(i+n)%n
+large.alt=current.name+' · Photo '+(photoIndex+1);large.src='/img/'+ids[photoIndex]+(current.revision?'?v='+current.revision:'')
+photoCount.textContent=(photoIndex+1)+' / '+n
+prevPic.hidden=nextPic.hidden=photoCount.hidden=thumbs.hidden=n===1
+Array.from(thumbs.children).forEach((b,j)=>{b.setAttribute('aria-current',j===photoIndex);if(j===photoIndex)thumbs.scrollLeft=b.offsetLeft-thumbs.offsetLeft-thumbs.clientWidth/2+35})
+if(!noMotion.matches)large.animate([{opacity:.35,transform:'translateX('+direction*9+'%) scale(1.035)'},{opacity:1,transform:'none'}],{duration:380,easing:'ease-out'})}
+prevPic.onclick=()=>browse(-1);nextPic.onclick=()=>browse(1);zoomPic.onclick=()=>zoomAt()
+large.onpointerdown=e=>{if(!e.isPrimary)return;large.setPointerCapture(e.pointerId);gesture={x:e.clientX,y:e.clientY,dx,dy}}
+large.onpointermove=e=>{if(!gesture||!zoomed)return;large.style.transition='none';dx=gesture.dx+e.clientX-gesture.x;dy=gesture.dy+e.clientY-gesture.y;transformPic()}
+large.onpointercancel=()=>gesture=null
+large.onpointerup=e=>{if(!gesture)return;let x=e.clientX-gesture.x,y=e.clientY-gesture.y;gesture=null
+if(Math.hypot(x,y)<9)zoomAt(e.clientX,e.clientY)
+else if(!zoomed&&Math.abs(x)>36&&Math.abs(x)>Math.abs(y))browse(-Math.sign(x))}
+document.onkeydown=e=>{if(detail.open&&!bag.open&&['ArrowLeft','ArrowRight'].includes(e.key))browse(e.key==='ArrowRight'?1:-1)}
+hero.ontouchstart=e=>startX=e.touches[0].clientX
+hero.ontouchend=e=>{let diff=startX-e.changedTouches[0].clientX;if(Math.abs(diff)>60)slide(Math.sign(diff))}
+function openProduct(x,push=true){
+if(!admin&&push)history.pushState({fromShop:true},'', '/saree/'+x.id)
+current=x;document.title=x.name+' | Panchami Sarees'
+titleText.textContent=x.name;weaveName.textContent=x.fabric+' · Panchami Sarees';pdPrice.textContent=money(x.price)
+availability.textContent=x.demo?'Sample · Preview only':x.qty?'In stock':'Sold out'
+info.textContent='Fabric · '+x.fabric+'   /   '+pictures(x).length+' photo'+(pictures(x).length===1?'':'s')
+addDetail.disabled=!x.qty;addDetail.textContent=x.demo?'Add sample to bag':x.qty?'Add to bag':'Sold out';addDetail.onclick=()=>add(x)
+function syncHeart(){save.textContent=likes.includes(x.id)?'♥':'♡';save.setAttribute('aria-pressed',likes.includes(x.id))}
+syncHeart();save.onclick=()=>{likes=likes.includes(x.id)?likes.filter(v=>v!==x.id):likes.concat(x.id);localStorage.likes=JSON.stringify(likes);syncHeart();render()}
+shareLook.textContent='Copy link ↗';shareLook.onclick=async()=>{let url=location.origin+'/saree/'+x.id;try{await navigator.clipboard.writeText(url);shareLook.textContent='Copied ✓'}catch{prompt('Product link',url)}}
+thumbs.replaceChildren();pictures(x).forEach((id,i)=>{let b=document.createElement('button'),img=new Image();img.src='/img/'+id;img.alt='View photo '+(i+1);b.append(img);b.onclick=()=>showPhoto(i,Math.sign(i-photoIndex));thumbs.append(b)})
+if(!detail.open)detail.showModal();detail.scrollTop=0;showPhoto(0)}
+function routeProduct(){
+if(admin)return
+if(location.pathname.startsWith('/saree/')){
+let x=items.find(v=>v.id===location.pathname.slice(7))
+if(x)openProduct(x,false);else{history.replaceState(null,'','/#collection');collection.scrollIntoView();toast.textContent='This saree is no longer available';toast.hidden=false;setTimeout(()=>toast.hidden=true,3500)}
+}else if(detail.open)detail.close()}
+window.addEventListener('popstate',routeProduct);let initialProduct=true
+backShop.onclick=()=>{if(admin){detail.close();return}if(history.state?.fromShop)history.back();else{history.replaceState(null,'','/#collection');detail.close();collection.scrollIntoView()}}
+detail.oncancel=e=>{e.preventDefault();if(zoomed)zoomAt();else backShop.click()}
+detail.onclose=()=>{current=null;document.title=oldTitle}
 function render(){
 count.textContent=items.filter(x=>likes.includes(x.id)).length;count.hidden=count.textContent==='0'
 heading.textContent=saved?'Wishlist':'Our Collection';grid.replaceChildren()
@@ -207,9 +272,9 @@ el.innerHTML='<img><button class=heart aria-label="Save saree"></button><h3></h3
 let [im,h,t,s]=el.children;im.src=src;im.alt=t.textContent=x.name;s.textContent=desc;h.textContent=likes.includes(x.id)?'♥':'♡'
 h.onclick=()=>{likes=likes.includes(x.id)?likes.filter(v=>v!==x.id):likes.concat(x.id);localStorage.likes=JSON.stringify(likes);toast.textContent=likes.includes(x.id)?'♥  Saved to wishlist':'Removed from wishlist';toast.hidden=false;clearTimeout(timer);timer=setTimeout(()=>toast.hidden=true,2000);render()}
 im.tabIndex=0;im.onkeydown=e=>{if(e.key==='Enter')im.click()};t.onclick=()=>im.click()
-im.onclick=()=>{active=[...grid.querySelectorAll('img')].indexOf(im);large.className='';large.src=src;titleText.textContent=x.name;info.textContent=desc;save.textContent=likes.includes(x.id)?'Remove from wishlist':'Save to wishlist';save.onclick=()=>{h.click();detail.close()};addDetail.disabled=!x.qty;addDetail.textContent=x.demo?'Add sample to bag':x.qty?'Add to bag':'Sold out';addDetail.onclick=()=>add(x);if(!detail.open)detail.showModal()}
+im.onclick=()=>openProduct(x)
 {let buy=document.createElement('button');buy.className='buy';buy.disabled=!x.qty;buy.textContent=x.qty?'Add to bag':'Sold out';buy.onclick=()=>add(x);el.append(buy)}
-if(key&&!x.demo){let stock=document.createElement('button');stock.className='buy';stock.textContent='Stock: '+x.qty+' · Edit';stock.onclick=()=>{let value=prompt('Available quantity',x.qty);if(value!==null&&value.trim())act('/api/stock',{id:x.id,qty:Number(value)})};el.append(stock);let d=document.createElement('button');d.textContent='Remove';d.className='cta';d.onclick=()=>confirm('Remove '+x.name+'?')&&send(x.id,'DELETE');el.append(document.createElement('br'),d)}
+if(key&&!x.demo){let pics=document.createElement('button');pics.className='buy';pics.textContent='Photos ('+pictures(x).length+')';pics.onclick=()=>managePics(x);el.append(pics);let stock=document.createElement('button');stock.className='buy';stock.textContent='Stock: '+x.qty+' · Edit';stock.onclick=()=>{let value=prompt('Available quantity',x.qty);if(value!==null&&value.trim())act('/api/stock',{id:x.id,qty:Number(value)})};el.append(stock);let d=document.createElement('button');d.textContent='Remove';d.className='cta';d.onclick=()=>confirm('Remove '+x.name+'?')&&send(x.id,'DELETE');el.append(document.createElement('br'),d)}
 grid.append(el)}
 if(!grid.children.length)grid.textContent=saved?'No saved sarees match.':'No sarees found.'}
 let cart=JSON.parse(localStorage.cart||'{}'),quoteTotal=null
@@ -220,7 +285,7 @@ if(!r.ok)throw Error((await r.text()).slice(0,150))
 return r.json()}
 function badge(){localStorage.cart=JSON.stringify(cart);units.textContent=Object.values(cart).reduce((a,b)=>a+b,0)}
 badge()
-function add(x){if((cart[x.id]||0)>=x.qty)return alert('No more stock');cart[x.id]=(cart[x.id]||0)+1;badge();detail.close();showBag()}
+function add(x){if((cart[x.id]||0)>=x.qty)return alert('No more stock');cart[x.id]=(cart[x.id]||0)+1;badge();showBag()}
 function showBag(){
 quoteTotal=null;delivery.hidden=true;summary.textContent='';bagLines.replaceChildren()
 let sum=0
@@ -269,9 +334,9 @@ function hashTrack(){if(location.hash.startsWith('#track=')){lookup.value=locati
 window.addEventListener('hashchange',hashTrack);hashTrack()
 async function send(id,method,form){
 
-try{let r=await fetch('/api/'+id,{method,headers:{'X-Key':key||pw.value},body:form?new FormData(form):undefined})
+try{let data=form?new FormData(form):undefined;if(form===product)fresh.append(data);if(form===photoEdit)editing.append(data);let r=await fetch('/api/'+id,{method,headers:{'X-Key':key||pw.value},body:data})
 if(!r.ok)throw Error(await r.text()||'Please retry')
-key=key||pw.value;pw.value='';login.hidden=true;manage.hidden=false;form?.reset();await load();if(form)alert('Published to storefront')}catch(e){alert(e.message)}}
+key=key||pw.value;pw.value='';login.hidden=true;manage.hidden=false;form?.reset();if(form===product)fresh.reset();if(form===photoEdit){editing.reset();editGallery.close()}await load();if(form)alert('Published to storefront')}catch(e){alert(e.message)}}
 async function act(path,obj){try{let data=await api(path,obj,key);if(data.mail)alert('Email: '+data.mail);await dashboard();await load()}catch(e){alert(e.message)}}
 document.body.classList.add('manager')
 function switchPane(id){for(let btn of tabs.children){let on=btn.dataset.view===id;btn.classList.toggle('chosen',on);document.getElementById(btn.dataset.view).hidden=!on}}
@@ -297,6 +362,30 @@ act('/api/update',d)};box.append(t)}
 ordersBox.append(box)}findRows()}
 couponForm.onsubmit=e=>{e.preventDefault();act('/api/coupon',{code:couponName.value.trim().toUpperCase(),pct:+percent.value})}
 dashboard().catch(e=>alert(e.message))
+function picker(input,preview){
+let entries=[]
+function redraw(){
+for(let url of preview.querySelectorAll('img'))URL.revokeObjectURL(url.src)
+preview.replaceChildren()
+entries.forEach((f,i)=>{
+let div=document.createElement('div'),img=new Image(),caption=document.createElement('small')
+img.src=URL.createObjectURL(f);caption.textContent=i===0?'Cover':'Photo '+(i+1);div.append(img,caption)
+function action(text,title,fn,disabled){let b=document.createElement('button');b.type='button';b.textContent=text;b.title=title;b.setAttribute('aria-label',title);b.disabled=!!disabled;b.onclick=()=>{fn();redraw()};div.append(b)}
+action('←','Move earlier',()=>[entries[i],entries[i-1]]=[entries[i-1],entries[i]],!i)
+action('→','Move later',()=>[entries[i],entries[i+1]]=[entries[i+1],entries[i]],i===entries.length-1)
+action('×','Remove photo',()=>entries.splice(i,1));preview.append(div)})}
+input.onchange=()=>{let list=entries.concat([...input.files]);input.value=''
+if(list.length>8||list.some(f=>!['image/jpeg','image/png','image/webp'].includes(f.type)||f.size>10000000)||list.reduce((n,f)=>n+f.size,0)>30000000)return alert('Choose up to 8 images, 10 MB each, 30 MB total.')
+entries=list;redraw()}
+return {reset(files=[]){entries=files;redraw()},append(data){if(!entries.length)throw Error('Choose at least one photo');data.delete('photo');entries.forEach(f=>data.append('photo',f))}}}
+const fresh=picker(newPhotos,newPreview),editing=picker(editPhotos,editPreview)
+let editID
+async function managePics(x){
+editID=x.id;editName.textContent=x.name;editing.reset();editGallery.showModal();editFields.disabled=true;editStatus.textContent='Loading photos…'
+try{let files=await Promise.all(pictures(x).map(async id=>{let r=await fetch('/img/'+id);if(!r.ok)throw Error('Could not load photos');let blob=await r.blob();return new File([blob],id,{type:blob.type})}))
+if(editID!==x.id)return;editing.reset(files);editStatus.textContent='';editFields.disabled=false}catch(e){editStatus.textContent=e.message}}
+photoEdit.onsubmit=async e=>{e.preventDefault();editFields.disabled=true
+try{await send('photos/'+editID,'POST',photoEdit)}finally{editFields.disabled=false}}
 login.onsubmit=e=>{e.preventDefault();send('login','GET')}
 for(let f of [product,logoform])f.onsubmit=async e=>{e.preventDefault();e.submitter.disabled=true;await send(f===product?'new':'logo','POST',f);e.submitter.disabled=false}
 load();if(!admin)setInterval(()=>{if(!document.hidden&&!detail.open)load()},15000)
