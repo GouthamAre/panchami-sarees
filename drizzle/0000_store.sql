@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS inventory(id TEXT PRIMARY KEY,qty INTEGER NOT NULL CHECK(qty>=0));
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS purchases(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS discounts(code TEXT PRIMARY KEY,pct INTEGER NOT NULL);
