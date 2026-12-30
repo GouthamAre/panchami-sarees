@@ -22,18 +22,29 @@ assert.equal((await call('/api/dashboard',{})).status,403)
 q('INSERT INTO gmail_link(id,active,quota,seen) VALUES(1,?,?,?)','fixture',80,Date.now()).run()
 let password=crypto.randomUUID()
 async function login(reset=false){
- let {challenge}=await ok('/admin-auth',{password,reset})
+ if(!reset){
+  const before=q("SELECT COUNT(*) AS n FROM gmail_jobs").first().n
+  const {session}=await ok('/admin-auth',{password})
+  assert(session)
+  assert.equal(q("SELECT COUNT(*) AS n FROM gmail_jobs").first().n,before)
+  return session
+ }
+ let {challenge}=await ok('/admin-auth',{reset:true})
  let code=JSON.parse(q('SELECT data FROM gmail_jobs WHERE id=?',challenge).first().data).text.match(/\d{8}/)[0]
- let auth={challenge,password,code,reset}
+ let auth={challenge,password,code,reset:true}
+ assert.equal((await call('/admin-auth',{...auth,code:code==='00000000'?'11111111':'00000000'})).status,403)
  let {session}=await ok('/admin-auth',auth)
  assert.equal((await call('/admin-auth',auth)).status,403)
  return session
 }
-let key=await login()
+assert.equal((await call('/admin-auth',{password})).status,403)
+let key=await login(true)
 assert((await scripts('/api/login',key)).includes('async function signOut'))
 await ok('/admin-out',{},key)
 assert.equal((await call('/api/dashboard',{},key)).status,403)
+q("UPDATE gmail_link SET quota=0").run()
 key=await login()
+q("UPDATE gmail_link SET quota=80").run()
 console.log('Admin sign-in, code replay, sign-out, client scripts passed')
 for(let id of ['test','CHANDU']){
  await BUCKET.put(id,'demo',{customMetadata:{name:id,price:'1000'}})
@@ -74,7 +85,15 @@ const discounted={...other,code:'SAVE',total:9949}
 assert.deepEqual(await ok('/store/quote',discounted),{total:9949,pct:10,deliveryFee:49})
 const discountedOrder=await ok(buy,discounted)
 assert.equal(stock(),4)
+const oldPassword=password
+password=crypto.randomUUID()
+q('DELETE FROM shop_limits').run()
+const oldKey=await loginWithOld()
+async function loginWithOld(){return (await ok('/admin-auth',{password:oldPassword})).session}
 key=await login(true)
+assert.equal((await call('/api/dashboard',{},oldKey)).status,403)
+assert.equal((await call('/admin-auth',{password:oldPassword})).status,403)
+key=await login()
 await ok('/api/update',{id:discountedOrder.id,status:'Cancelled'},key)
 assert.equal(stock(),15)
 assert.equal((await call(buy,discounted)).status,400)

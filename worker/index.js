@@ -85,31 +85,40 @@ async function signIn(){
  if(!await limit('admin:'+ip,12,600000))return reply('Please wait ten minutes before trying again.',429)
  const d=await r.json(), reset=d.reset===true
  const record=await q("SELECT value FROM shop_settings WHERE key='password'").first()
- const denied=()=>reply('Check your password or code. Request a new code if it expired.',403)
- if(typeof d.password!=='string'||d.password.length<12||d.password.length>128)return bad('Use a password of 12–128 characters.')
- if(record&&!reset){
+ const denied=()=>reply(reset?'Invalid or expired reset code.':'Incorrect password.',403)
+ const validPassword=typeof d.password==='string'&&d.password.length>=12&&d.password.length<=128
+ if(!reset){
+  if(!record)return reply('No password has been set. Choose Forgot password? to set one using store Gmail.',403)
+  if(!validPassword||d.challenge||d.code)return denied()
   const [salt,hash]=record.value.split(':')
   if(await passwordHash(d.password,salt)!==hash)return denied()
+  const session=crypto.randomUUID()+crypto.randomUUID()
+  const results=await db.batch([q('DELETE FROM shop_sessions WHERE expires<=?',now),
+    q("INSERT INTO shop_sessions SELECT ?,? FROM shop_settings WHERE key='password' AND value=?",await digestMail(session),now+3600000,record.value),audit('Password sign-in')])
+  if(!results[1].meta.changes)return denied()
+  return json({session})
  }
  if(!d.challenge){
   const gm=await gmailLink()
   if(!gm.active||gm.quota===0||now-gm.seen>600000)return bad('Gmail is offline or out of quota. Check the store mail connection.')
   if(!await limit('admin-mail',3,600000))return reply('Please wait ten minutes before requesting another code.',429)
   const id=crypto.randomUUID(),code=String(crypto.getRandomValues(new Uint32Array(1))[0]%100000000).padStart(8,'0')
-  const text='Panchami Sarees '+(reset||!record?'password setup':'sign-in')+' code: '+code+'. Expires in 10 minutes. Never share this code. Ignore unsolicited requests.'
-  const proof=await digestMail(JSON.stringify([id,code,d.password,reset,record?.value]))
-  await db.batch([q('DELETE FROM shop_sessions WHERE expires<=?',now),q('DELETE FROM shop_limits WHERE expires<=?',now),q("DELETE FROM shop_settings WHERE key LIKE 'otp:%' AND json_extract(value,'$.expires')<=?",now),q('INSERT INTO shop_settings VALUES (?,?)','otp:'+id,JSON.stringify({proof,expires:now+600000})),q('INSERT INTO gmail_jobs(id,oid,stage,data) VALUES (?,?,?,?)',id,id,'Admin',JSON.stringify({to:mailbox,subject:'Panchami admin verification',text,html:'<p>'+text+'</p>'})),audit('Code requested')])
+  const text='Panchami Sarees password reset code: '+code+'. Expires in 10 minutes. Never share this code. Ignore unsolicited requests.'
+  const proof=await digestMail(JSON.stringify(['password-reset',id,code,record?.value]))
+  await db.batch([q('DELETE FROM shop_sessions WHERE expires<=?',now),q('DELETE FROM shop_limits WHERE expires<=?',now),q("DELETE FROM shop_settings WHERE key LIKE 'otp:%' AND json_extract(value,'$.expires')<=?",now),q('INSERT INTO shop_settings VALUES (?,?)','otp:'+id,JSON.stringify({proof,expires:now+600000})),q('INSERT INTO gmail_jobs(id,oid,stage,data) VALUES (?,?,?,?)',id,id,'Admin',JSON.stringify({to:mailbox,subject:'Panchami password reset code',text,html:'<p>'+text+'</p>'})),audit('Code requested')])
   return json({challenge:id})
  }
+ if(!validPassword)return bad('Use a password of 12–128 characters.')
+ if(typeof d.challenge!=='string'||typeof d.code!=='string'||!/^\d{8}$/.test(d.code))return denied()
  if(!await limit('otp:'+d.challenge,5,600000)){
   await q('DELETE FROM shop_settings WHERE key=?','otp:'+d.challenge).run()
   return denied()
  }
- const proof=await digestMail(JSON.stringify([d.challenge,d.code,d.password,reset,record?.value]))
+ const proof=await digestMail(JSON.stringify(['password-reset',d.challenge,d.code,record?.value]))
  const consumed=await q("DELETE FROM shop_settings WHERE key=? AND json_extract(value,'$.expires')>? AND json_extract(value,'$.proof')=? RETURNING key",'otp:'+d.challenge,now,proof).first()
  if(!consumed)return denied()
  const session=crypto.randomUUID()+crypto.randomUUID(),ops=[]
- if(!record||reset){
+ {
   const salt=crypto.randomUUID()
   ops.push(q("INSERT OR REPLACE INTO shop_settings VALUES ('password',?)",salt+':'+await passwordHash(d.password,salt)),q('DELETE FROM shop_sessions'),q("DELETE FROM shop_settings WHERE key LIKE 'otp:%'"),audit('Password set'))
  }
@@ -819,26 +828,56 @@ const shop=html.replace("</style>","body{background:#fffcf8;color:#36131e;font:1
 .replace("lookup.value=o.id;trackDialog.showModal();await statusCheck()","lookup.value=o.id;if(!o.rz){showConfirmation(o,data)}else{trackDialog.showModal();await statusCheck()}")
 .replace("if(detail.open&&current){let updated","if(!confirmation.open&&detail.open&&current){let updated")
 .replace("if(detail.open&&!checkoutPage.open","if(!confirmation.open&&detail.open&&!checkoutPage.open")
-const gate=html.split('<nav>')[0].replace(/<div class=notice>.*?<\/div>/,'')+`</header><main style="max-width:520px;margin:auto;padding:6vw 22px"><meta name=robots content=noindex><h2>Private sign-in</h2><form id=auth>
-<p>Use your store password, or choose a new one on your first visit. A one-time code will be sent to the store Gmail account.</p>
-<label>Password<input type=password required minlength=12 maxlength=128 autocomplete=current-password id=secret placeholder="At least 12 characters"></label>
-<label><input type=checkbox id=resetPw style="width:auto"> Reset password using store Gmail</label>
-<label id=codeRow hidden>Verification code<input id=loginCode inputmode=numeric autocomplete=one-time-code pattern="[0-9]{8}" maxlength=8></label>
-<button class=cta id=signButton>Send code</button><p id=msg role=alert></p></form><a href="/">← Return to store</a></main><script>
-let challenge=''
-auth.onsubmit=async e=>{
- e.preventDefault();signButton.disabled=true
+const gate=html.split('<nav>')[0].replace(/<div class=notice>.*?<\/div>/,'')+`</header><main style="max-width:520px;margin:auto;padding:6vw 22px"><meta name=robots content=noindex><h2 id="authTitle">Admin sign-in</h2>
+<style>#auth [hidden]{display:none!important}#auth{display:grid;gap:16px}#auth label{display:grid;gap:7px}#auth input{width:100%;font-size:16px}#auth .textLink{background:none;color:#6d1935;text-decoration:underline;padding:10px;font:inherit;border:0}#auth p{margin:0;line-height:1.5}#msg:empty{display:none}</style>
+<form id="auth">
+<label id="passRow">Password<input type="password" required minlength="12" maxlength="128" autocomplete="current-password" id="secret"></label>
+<p id="recoveryHelp" hidden>Send a one-time code to the store Gmail account to set a new password. It expires in 10 minutes.</p>
+<div id="newFields" hidden>
+<label>Eight-digit code<input id="loginCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" disabled required></label>
+<label>New password (12–128 characters)<input id="newSecret" type="password" autocomplete="new-password" minlength="12" maxlength="128" required disabled></label>
+<label>Confirm new password<input id="repeatSecret" type="password" autocomplete="new-password" minlength="12" maxlength="128" disabled required></label>
+</div>
+<p id="msg" role="alert"></p>
+<button class="cta" id="signButton">Sign in</button>
+<button class="textLink" type="button" id="switchMode">Forgot password?</button>
+</form><a href="/">← Return to store</a></main><script>
+const el=id=>document.getElementById(id)
+let mode='login',challenge=''
+function changeMode(next){
+ mode=next
+ const normal=mode==='login',setting=mode==='set'
+ if(!setting)challenge=''
+ el('auth').reset()
+ el('msg').textContent=''
+ el('authTitle').textContent=normal?'Admin sign-in':'Reset password'
+ el('passRow').hidden=el('secret').disabled=!normal
+ el('recoveryHelp').hidden=normal
+ el('recoveryHelp').textContent=setting?'Check the store Gmail inbox. Your code expires in 10 minutes.':'Send a one-time code to the store Gmail account to set a new password.'
+ el('newFields').hidden=!setting
+ for(const field of ['loginCode','newSecret','repeatSecret'])el(field).disabled=!setting
+ el('signButton').textContent=normal?'Sign in':setting?'Save password and sign in':'Send reset code'
+ el('switchMode').textContent=normal?'Forgot password?':'Back to sign-in'
+ el(normal?'secret':setting?'loginCode':'signButton').focus()
+}
+el('switchMode').onclick=()=>changeMode(mode==='login'?'request':'login')
+el('auth').onsubmit=async e=>{
+ e.preventDefault()
+ const submit=el('signButton'),toggle=el('switchMode'),notice=el('msg')
+ if(submit.disabled)return
+ if(mode==='set'&&el('newSecret').value!==el('repeatSecret').value){notice.textContent='The passwords do not match.';return}
+ const body=mode==='login'?{password:el('secret').value}:mode==='request'?{reset:true}:{reset:true,challenge,code:el('loginCode').value,password:el('newSecret').value}
+ submit.disabled=toggle.disabled=true
+ notice.textContent=''
  try{
- const res=await fetch('/admin-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:secret.value,reset:resetPw.checked,challenge,code:loginCode.value})})
- if(!res.ok){msg.textContent=await res.text();return}
+ const res=await fetch('/admin-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(!res.ok){notice.textContent=await res.text();return}
  const data=await res.json()
- if(data.challenge){
- challenge=data.challenge;secret.readOnly=true;resetPw.disabled=true;codeRow.hidden=false;loginCode.required=true
- signButton.textContent='Sign in';msg.textContent='Check store Gmail. Allow a few minutes for delivery. The code expires in 10 minutes. Reload to start over.';loginCode.focus();return}
+ if(data.challenge){challenge=data.challenge;changeMode('set');return}
  const r=await fetch('/api/login',{headers:{'X-Key':data.session}})
  if(!r.ok)throw Error()
- const markup=await r.text();secret.value='';document.open();window.access=data.session;document.write(markup);document.close()
- }catch{msg.textContent='Sign-in unavailable. Reload to retry.'}finally{if(typeof signButton!=='undefined')signButton.disabled=false}
+ const markup=await r.text();el('auth').reset();document.open();window.access=data.session;document.write(markup);document.close()
+ }catch{notice.textContent='Connection interrupted. Please try signing in again.'}finally{submit.disabled=toggle.disabled=false}
 }
 
 </script>`
