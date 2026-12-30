@@ -17,6 +17,12 @@ async function scripts(path,key){
 }
 let home=await scripts('/')
 for(let x of ['name=accepted','checkoutId=crypto.randomUUID()','...data,checkoutId','href="/policies"'])assert(home.includes(x))
+for (const route of ['/', '/saree/test']) {
+ const storefront=await scripts(route)
+ assert(storefront.match(/<header>[\s\S]*?<\/header>/)[0].includes('src="/img/Telugu"'))
+ assert(storefront.match(/<footer[\s\S]*?<\/footer>/)[0].includes('src="/img/English"'))
+ assert(!storefront.includes('brand.innerHTML='))
+}
 await scripts('/admin')
 assert.equal((await call('/api/dashboard',{})).status,403)
 q('INSERT INTO gmail_link(id,active,quota,seen) VALUES(1,?,?,?)','fixture',80,Date.now()).run()
