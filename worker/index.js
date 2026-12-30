@@ -393,7 +393,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(codShop)
+return page(mobileShop)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -952,3 +952,40 @@ async function signOut(){
 }
 setTimeout(signOut,3599000)
 </script>`)
+
+const contactBlock = `<section id="storeContact" tabindex="-1" aria-labelledby="contactHeading">
+<h3 id="contactHeading">Contact Panchami</h3>
+<a href="tel:+919000091299"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4q0 2-2 2C10 21 3 14 3 5q0-2 2-2Z"/></svg>9000091299</a>
+<a href="mailto:panchamisarees.hyd@gmail.com"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 6 9 7 9-7"/></svg>panchamisarees.hyd@gmail.com</a>
+<a href="https://maps.app.goo.gl/hXTLHLqJ5GjfuuiR6" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/></svg>Open in Google Maps ↗</a>
+</section>`
+const mobileStyles = `
+#campaign .lead h1{font-size:min(8.5vw,138px);line-height:.96}
+#story{scroll-margin-top:85px}
+#story #storeContact{margin:26px 0 0;padding:23px 0 0;border-top:1px solid #f7ce9840;scroll-margin-top:105px;max-width:550px;outline-offset:5px}
+#storeContact h3{font:600 13px/1.5 Arial;letter-spacing:.14em;text-transform:uppercase;margin:0 0 8px;color:#fff8ef}
+#story #storeContact a{display:flex;align-items:center;gap:12px;width:fit-content;max-width:100%;min-height:44px;font:16px/1.4 Arial;overflow-wrap:anywhere;margin:0}
+#storeContact svg,.toTop svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;width:19px;height:19px;flex:none}
+#story #storeContact:focus{outline:none}
+#story #storeContact:focus h3{color:#f7ce98}
+body footer.row .toTop{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;border:1px solid #69283b55;border-radius:30px;padding:0 15px;min-height:44px;color:#60182d;font:600 13px Arial}
+body footer.row .toTop:hover{background:#f0dedc}
+@media(max-width:920px){
+ body>header nav.open18{grid-template-columns:minmax(0,1fr);justify-items:stretch;justify-content:stretch;align-items:stretch;background:#241419fa;gap:0;padding:8px 20px;max-height:calc(100dvh - 109px);overflow:auto}
+ body>header nav.open18 button{display:flex;width:100%;align-items:center;justify-content:flex-start;text-align:left;padding:0 4px;min-height:48px;margin:0;border-radius:0;font-size:12px}
+ body>header nav.open18 button+button{border-top:1px solid #ffffff20!important}
+}
+@media(max-width:700px){#campaign .lead h1{font-size:min(12.2vw,82px)}}
+@media(max-width:600px){
+ body footer.row{grid-template-columns:minmax(0,1fr) auto;column-gap:10px;row-gap:0;padding:18px 5% calc(20px + env(safe-area-inset-bottom,0px));padding-right:76px}
+ body footer.row .english{grid-column:1;grid-row:1;width:min(28vw,112px);height:min(17.5vw,70px)}
+ body footer.row a.toTop{grid-column:2;grid-row:1;padding:0 12px;min-height:44px}
+ body footer.row a[href="/policies"]{grid-column:1/3;grid-row:2;padding-top:10px;font-size:13px;white-space:nowrap}
+ #story #storeContact a{font-size:clamp(13px,4.1vw,16px);gap:9px}
+}`
+const mobileShop=codShop
+.replace('<h1 aria-label="The art of six yards."><span>The art of</span><span>six yards.</span></h1>', '<h1 aria-label="Elegance Women in Tradition"><span>Elegance Women</span> <span>in Tradition</span></h1>')
+.replace('contact18.scrollIntoView()', "document.getElementById('storeContact').focus({preventScroll:true});document.getElementById('storeContact').scrollIntoView({block:'start'})")
+.replace(/<a id=contact18[^>]*>[^<]*<\/a>/,()=>contactBlock)
+.replace('<a href="#">Back to top ↑</a>', '<a class="toTop" href="#brand" onclick="event.preventDefault();document.getElementById(\'brand\').focus({preventScroll:true});window.scrollTo(0,0)">Back to top<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>')
+.replace('</style>',()=>mobileStyles+'</style>')

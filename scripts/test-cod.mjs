@@ -112,3 +112,6 @@ console.log('COD ceiling, coupon, password reset, cancellation before packing an
 assert(home.includes('Delivery · ₹49')&&home.includes('<span>₹49</span>')&&!home.includes('Delivery included'))
 assert.equal(a.amount,104900)
 assert.equal(discountedOrder.amount,994900)
+assert(home.includes('Elegance Women in Tradition')&&!home.includes('The art of six yards'))
+for(const link of ['tel:+919000091299','https://maps.app.goo.gl/hXTLHLqJ5GjfuuiR6','mailto:panchamisarees.hyd@gmail.com'])assert(home.includes('href="'+link+'"'))
+assert(home.includes('id="storeContact"')&&home.includes('class="toTop"'))
