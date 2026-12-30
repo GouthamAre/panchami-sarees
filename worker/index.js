@@ -157,7 +157,9 @@ async function nextRestock(lease,t){
  const name=String(item.name).replace(/[\r\n]/g,' ')
  const label=name.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
  const price='₹'+Number(item.price).toLocaleString('en-IN')
- return json({id:row.id,lease,to:row.email,subject:'Back in stock · Panchami Sarees',text:name+' is back in stock at '+price+'. View the saree: '+link,html:'<div style="margin:auto;max-width:500px;background:#fff8ef;color:#531329;padding:32px;font-family:Georgia,serif"><p style="letter-spacing:3px">PANCHAMI SAREES</p><h1>Back in stock</h1><p>'+label+' is available again at '+price+'.</p><p><a style="display:inline-block;padding:14px 24px;background:#671534;color:white;border-radius:30px" href="'+link+'">View saree →</a></p><small>You requested this one-time alert. Availability may change.</small></div>'})
+ const ref='PS'+row.id.slice(-10).toUpperCase()
+ const subject=name+' is back in stock · Panchami Sarees · '+ref
+ return json({id:row.id,lease,to:row.email,subject,text:name+' is back in stock at '+price+'. View the saree: '+link+' — Alert '+ref,html:'<div style="margin:auto;max-width:500px;background:#fff8ef;color:#531329;padding:32px;font-family:Georgia,serif"><p style="letter-spacing:3px">PANCHAMI SAREES</p><h1>Back in stock</h1><p>'+label+' is available again at '+price+'.</p><p><a style="display:inline-block;padding:14px 24px;background:#671534;color:white;border-radius:30px" href="'+link+'">View saree →</a></p><small>You requested this one-time alert. Availability may change. Reference: '+ref+'.</small></div>'})
 }
 if(p==='/list')return json(await visible())
 if(p==='/policies')return page(policyPage)
@@ -180,8 +182,11 @@ if(!job)return nextRestock(lease,t)
 return json(job?{id:job.id,lease,...JSON.parse(job.data)}:{})}
 if(d.action==='done'){
 if(String(d.id).startsWith('restock-')){
- if(d.ok===true)await q('DELETE FROM restock_alerts WHERE id=? AND lease=?',d.id,d.lease).run()
- else await q('UPDATE restock_alerts SET attempts=attempts+1,lease=NULL,until_ms=?+min(86400000,300000*(1<<min(attempts,8))) WHERE id=? AND lease=?',t,d.id,d.lease).run()
+ const log=q("INSERT OR REPLACE INTO mail_log(order_id,stage,outcome,updated) SELECT id,'Restock',?,? FROM restock_alerts WHERE id=? AND lease=?",d.ok===true?'Accepted':'Retry scheduled',new Date(t).toISOString(),d.id,d.lease)
+ const update=d.ok===true
+  ?q('DELETE FROM restock_alerts WHERE id=? AND lease=?',d.id,d.lease)
+  :q('UPDATE restock_alerts SET attempts=attempts+1,lease=NULL,until_ms=?+min(86400000,60000*(1<<min(attempts,10))) WHERE id=? AND lease=?',t,d.id,d.lease)
+ await db.batch([log,update])
  return json({})
 }
 
