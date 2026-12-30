@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import app from '../worker/index.js'
+process.env.DATA=':memory:'
+delete process.env.ORIGIN
+const {env:{DB,BUCKET}}=await import('../server.mjs')
+const env={DB,BUCKET,COD:'yes'}
+globalThis.fetch=()=>{throw Error('Network not allowed')}
+const q=(s,...v)=>DB.prepare(s).bind(...v)
+const call=(path,body,key)=>app.fetch(new Request('https://test.invalid'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(key?{'X-Key':key}:{})},body:body?JSON.stringify(body):undefined}),env)
+async function ok(...args){let r=await call(...args),s=await r.text();assert.equal(r.status,200,s.slice(0,120));return JSON.parse(s)}
+async function scripts(path,key){
+ let s=await(await call(path,null,key)).text()
+ assert.match(s,/<script>/)
+ for(let m of s.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g))new vm.Script(m[1])
+ return s
+}
+let home=await scripts('/')
+for(let x of ['name=accepted','checkoutId=crypto.randomUUID()','...data,checkoutId','href="/policies"'])assert(home.includes(x))
+await scripts('/admin')
+assert.equal((await call('/api/dashboard',{})).status,403)
+q('INSERT INTO gmail_link(id,active,quota,seen) VALUES(1,?,?,?)','fixture',80,Date.now()).run()
+let password=crypto.randomUUID()
+async function login(reset=false){
+ let {challenge}=await ok('/admin-auth',{password,reset})
+ let code=JSON.parse(q('SELECT data FROM gmail_jobs WHERE id=?',challenge).first().data).text.match(/\d{8}/)[0]
+ let auth={challenge,password,code,reset}
+ let {session}=await ok('/admin-auth',auth)
+ assert.equal((await call('/admin-auth',auth)).status,403)
+ return session
+}
+let key=await login()
+assert((await scripts('/api/login',key)).includes('async function signOut'))
+await ok('/admin-out',{},key)
+assert.equal((await call('/api/dashboard',{},key)).status,403)
+key=await login()
+console.log('Admin sign-in, code replay, sign-out, client scripts passed')
+for(let id of ['test','CHANDU']){
+ await BUCKET.put(id,'demo',{customMetadata:{name:id,price:'1000'}})
+ q('INSERT INTO inventory VALUES(?,?)',id,2).run()
+}
+assert.equal((await ok('/list')).length,1)
+assert.equal((await ok('/api/catalogue',null,key)).length,2)
+let d={method:'cod',cart:{test:1},name:'Test Shopper',address:'Example Street, Hyderabad',pin:'500001',state:'Telangana',phone:'9876543210',email:'test@example.invalid',total:1049,checkoutId:crypto.randomUUID(),accepted:'yes'}
+const buy='/store/buy',stock=()=>q("SELECT qty FROM inventory WHERE id='test'").first().qty
+for(let v of [{method:'online'},{accepted:''},{phone:'0000000000'},{total:1},{pin:'110001'},{cart:{CHANDU:1}}])assert.equal((await call(buy,{...d,...v})).status,400)
+let [a,b]=await Promise.all([ok(buy,d),ok(buy,d)])
+assert.equal(a.id,b.id);assert.equal(stock(),1)
+assert.equal((await call(buy,{...d,checkoutId:crypto.randomUUID()})).status,400)
+assert.equal((await call(buy,{...d,name:'Other'})).status,400)
+assert.equal(q("SELECT COUNT(*) n FROM gmail_jobs WHERE stage='Confirmed'").first().n,1)
+let pack={id:a.id,status:'Packed'}
+assert.equal((await call('/api/update',pack,key)).status,400)
+await ok('/api/update',{...pack,phoneVerified:true},key)
+let cancel={id:a.id,status:'Cancelled'}
+await ok('/api/update',cancel,key)
+assert.equal((await call('/api/update',cancel,key)).status,400)
+assert.equal(stock(),2)
+assert.equal((await ok('/store/track',{id:a.id})).status,'Cancelled')
+console.log('Catalogue, COD validation, concurrent duplicate, email queue, phone check, packing, cancellation and restock passed')
+q("UPDATE inventory SET qty=1").run()
+let results=await Promise.all(['One','Two'].map(name=>call(buy,{...d,name,checkoutId:crypto.randomUUID()})))
+assert.deepEqual(results.map(x=>x.status).sort(),[200,400])
+assert.equal(stock(),0)
+q('UPDATE shop_sessions SET expires=0').run()
+assert.equal((await call('/api/dashboard',{},key)).status,403)
+console.log('Last piece contention and expired session passed')
+q('UPDATE inventory SET qty=15').run()
+const other={...d,phone:'9876543201',checkoutId:crypto.randomUUID(),cart:{test:11},total:11049}
+assert.equal((await call(buy,other)).status,400)
+assert.equal(stock(),15)
+q("INSERT INTO discounts VALUES ('SAVE',10)").run()
+const discounted={...other,code:'SAVE',total:9949}
+assert.deepEqual(await ok('/store/quote',discounted),{total:9949,pct:10,deliveryFee:49})
+const discountedOrder=await ok(buy,discounted)
+assert.equal(stock(),4)
+key=await login(true)
+await ok('/api/update',{id:discountedOrder.id,status:'Cancelled'},key)
+assert.equal(stock(),15)
+assert.equal((await call(buy,discounted)).status,400)
+assert.equal((await call('/admin-auth',{password:'incorrect passphrase'})).status,403)
+const attempts=[]
+for(let i=0;i<13;i++)attempts.push((await call('/admin-auth',{password:'short'})).status)
+assert(attempts.includes(429))
+console.log('COD ceiling, coupon, password reset, cancellation before packing and sign-in limits passed')
+
+assert(home.includes('Delivery · ₹49')&&home.includes('<span>₹49</span>')&&!home.includes('Delivery included'))
+assert.equal(a.amount,104900)
+assert.equal(discountedOrder.amount,994900)
