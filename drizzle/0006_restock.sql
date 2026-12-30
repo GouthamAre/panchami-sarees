@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS restock_alerts (
+ id TEXT PRIMARY KEY, product TEXT NOT NULL, email TEXT NOT NULL,
+ lease TEXT, until_ms INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(product,email)
+);

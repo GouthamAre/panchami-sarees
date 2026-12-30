@@ -25,3 +25,5 @@ res.writeHead(r.status,Object.fromEntries(r.headers));res.end(Buffer.from(await 
 
 
 db.exec(fs.readFileSync('drizzle/0005_cod.sql','utf8').replaceAll('--> statement-breakpoint',''))
+
+db.exec(fs.readFileSync('drizzle/0006_restock.sql','utf8'))
