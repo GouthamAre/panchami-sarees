@@ -60,6 +60,12 @@ assert.equal((await ok('/list')).length,1)
 assert.equal((await ok('/api/catalogue',null,key)).length,2)
 let d={method:'cod',cart:{test:1},name:'Test Shopper',address:'Example Street, Hyderabad',pin:'500001',state:'Telangana',phone:'9876543210',email:'test@example.invalid',total:1049,checkoutId:crypto.randomUUID(),accepted:'yes'}
 const buy='/store/buy',stock=()=>q("SELECT qty FROM inventory WHERE id='test'").first().qty
+for(const [pin,state] of [['110001','Delhi'],['560001','Karnataka'],['500072','Telangana'],['400001','Maharashtra'],['600001','Tamil Nadu']]){
+ assert.equal((await (await call('/delivery/'+pin)).json()).state,state)
+}
+const shortAddress=await call(buy,{...d,address:'Hyd, Hyd',town:'Hyd'})
+assert.equal(shortAddress.status,400)
+assert.match(await shortAddress.text(),/house number/)
 for(let v of [{method:'online'},{accepted:''},{phone:'0000000000'},{total:1},{pin:'110001'},{cart:{CHANDU:1}}])assert.equal((await call(buy,{...d,...v})).status,400)
 let [a,b]=await Promise.all([ok(buy,d),ok(buy,d)])
 assert.equal(a.id,b.id);assert.equal(stock(),1)
