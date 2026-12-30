@@ -6,6 +6,35 @@ if(p.startsWith('/img/')){
 if(Object.hasOwn(images,k))return new Response(Uint8Array.from(atob(images[k]),x=>x.charCodeAt(0)),{headers:{'Content-Type':['English','Telugu'].includes(k)?'image/png':'image/jpeg'}})
 let o=await b.get(k);return o?new Response(o.body,{headers:{'Content-Type':o.httpMetadata.contentType,'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'}}):reply('',404)}
 const db=env.DB,q=(sql,...v)=>db.prepare(sql).bind(...v),json=o=>reply(JSON.stringify(o)),bad=s=>reply(s,400)
+// Private read-only backups. Only a public verification key is configured here.
+// Requests expire after two minutes and are bound to the exact resource.
+if(p==='/backup/v1'){
+ const deny=()=>reply('Not found',404)
+ const path=new URL(r.url), stamp=r.headers.get('X-Backup-Time')
+ if(!env.BACKUP_PUBLIC_KEY||r.method!=='GET'||!stamp||Math.abs(Date.now()-Number(stamp))>120000||!/^\d{13}$/.test(stamp))return deny()
+ try{
+  const key=await crypto.subtle.importKey('jwk',JSON.parse(env.BACKUP_PUBLIC_KEY),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify'])
+  const sig=Uint8Array.from(atob(r.headers.get('X-Backup-Signature')||''),c=>c.charCodeAt(0))
+  if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,sig,new TextEncoder().encode(stamp+'\n'+path.pathname+path.search)))return deny()
+ }catch{return deny()}
+ const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
+ if(path.searchParams.has('photo')){
+  const item=await b.get(path.searchParams.get('photo'))
+  if(!item)return deny()
+  return new Response(item.body,{headers:{...headers,'Content-Type':'application/octet-stream','X-Backup-ETag':item.etag||''}})
+ }
+ const tables=['purchases','inventory','product_details','categories','discounts','checkout_receipts']
+ const rows=await db.batch(tables.map(name=>db.prepare('SELECT * FROM '+name)))
+ const photos=[]
+ let cursor
+ do{
+  const list=await b.list({include:['httpMetadata','customMetadata'],cursor})
+  for(const x of list.objects)photos.push({key:x.key,size:x.size,etag:x.etag,httpMetadata:x.httpMetadata,customMetadata:x.customMetadata})
+  cursor=list.truncated?list.cursor:null
+ }while(cursor)
+ return Response.json({format:1,created:new Date().toISOString(),tables:Object.fromEntries(tables.map((name,i)=>[name,rows[i].results])),photos},{headers})
+}
+
 function productData(d){
 let out={}
 for(let [field,max] of Object.entries({name:80,fabric:40,description:2000,sareeLength:100,blouse:600,washCare:600})){
