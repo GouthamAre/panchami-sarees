@@ -167,7 +167,7 @@ if(p==='/admin-out'&&r.method==='POST'){
 }
 const reference=x=>String(x.name||'').trim().toUpperCase()==='CHANDU'
 const visible=async()=> (await catalogue()).filter(x=>!reference(x))
-if(p==='/api/login'&&await authorized())return page(manager42)
+if(p==='/api/login'&&await authorized())return page(manager44)
 if(p==='/restock'){
  if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
  if(!await limit('restock:'+ip,24,3600000))return reply('Please try again later.',429)
@@ -473,7 +473,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(store43)
+return page(store44)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -1118,3 +1118,14 @@ const store43=store42
 .replace("Eligible Telangana and Andhra Pradesh PIN codes only",()=>"Eligible PIN codes across India")
 .replace("in Telangana &amp; Andhra Pradesh only",()=>"across India on eligible PIN codes")
 .replaceAll('Telangana and Andhra Pradesh','India')
+
+const manager44=manager42
+.replace(' CHANDU is hidden from customers.','')
+.replace(',.manager article>button:first-of-type+.buy,.manager article>span+.buy','')
+.replace("im.onclick=()=>openProduct(x)\n{let buy=document.createElement('button');buy.className='buy';buy.disabled=!x.qty;buy.textContent=x.qty?'Add to bag':'Sold out';buy.onclick=()=>add(x);el.append(buy)}\n",`im.setAttribute('role','button');im.setAttribute('aria-label','Manage photos for '+x.name)
+im.onclick=()=>key&&!x.demo?managePics(x):notice42('Sample photos cannot be edited.')
+`)
+.replace('if(x)openProduct(x,false)','if(x)managePics(x)')
+const store44=store43
+.replace('toast42.replaceChildren()', "toast42.classList.toggle('stockLimit',message==='No more stock');toast42.replaceChildren()")
+.replace('</style>', '#shopNotice.stockLimit:not([hidden]){position:fixed;inset:0;margin:auto;width:max-content;height:max-content;text-align:center;font-size:18px;pointer-events:none}</style>')
