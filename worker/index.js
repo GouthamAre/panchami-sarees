@@ -473,7 +473,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(store44)
+return page(store46)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -1129,3 +1129,9 @@ im.onclick=()=>key&&!x.demo?managePics(x):notice42('Sample photos cannot be edit
 const store44=store43
 .replace('toast42.replaceChildren()', "toast42.classList.toggle('stockLimit',message==='No more stock');toast42.replaceChildren()")
 .replace('</style>', '#shopNotice.stockLimit:not([hidden]){position:fixed;inset:0;margin:auto;width:max-content;height:max-content;text-align:center;font-size:18px;pointer-events:none}</style>')
+
+const store46=store44
+.replace('function ask42(question,value){',"function ask42(question,value,action='Confirm'){")
+.replace('input.hidden=value===undefined','ok.textContent=action;input.hidden=value===undefined')
+.replace('row.lastChild.onclick=()=>{delete cart[id]',"row.lastChild.onclick=async()=>{if(!await ask42('Remove '+(x?.name||'this saree')+' from your bag?',undefined,'Remove'))return;delete cart[id]")
+.replace('\u20b949 delivery per order · Eligible PIN codes across India. COD up to ₹10,000. We call before dispatch.',"Delivery costs ₹49 per order to eligible PIN codes across India. Cash on delivery is available for orders up to ₹10,000. We'll call you to confirm your order before shipping it.")
