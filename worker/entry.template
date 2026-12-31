@@ -1,0 +1,3 @@
+import app from './app.js'
+import {photos} from '../../worker/photos.js'
+export default {fetch(request,env){return app.fetch(request,{...env,BUCKET:env.BUCKET||photos(env.DB)})}}

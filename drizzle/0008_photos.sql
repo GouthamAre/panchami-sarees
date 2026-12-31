@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS photo_index(id TEXT PRIMARY KEY,meta TEXT NOT NULL,size INTEGER NOT NULL);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS photo_bytes(id TEXT NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(id,part));
