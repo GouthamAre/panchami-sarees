@@ -167,7 +167,7 @@ if(p==='/admin-out'&&r.method==='POST'){
 }
 const reference=x=>String(x.name||'').trim().toUpperCase()==='CHANDU'
 const visible=async()=> (await catalogue()).filter(x=>!reference(x))
-if(p==='/api/login'&&await authorized())return page(manager56)
+if(p==='/api/login'&&await authorized())return page(manager57)
 if(p==='/restock'){
  if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
  if(!await limit('restock:'+ip,24,3600000))return reply('Please try again later.',429)
@@ -187,7 +187,7 @@ async function nextRestock(lease,t){
  if(!row)return json({})
  const item=(await visible()).find(v=>v.id===row.product&&v.qty>0)
  if(!item)return json({})
- const link=new URL('/saree/'+encodeURIComponent(item.id),r.url).href
+ const link=new URL('/saree/'+encodeURIComponent(item.id),'https://panchamisarees.com').href
  const name=String(item.name).replace(/[\r\n]/g,' ')
  const label=name.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
  const price='₹'+Number(item.price).toLocaleString('en-IN')
@@ -197,6 +197,16 @@ async function nextRestock(lease,t){
 }
 if(p==='/list')return json(await visible())
 if(p==='/policies')return page(policyPage.replace('Telangana and Andhra Pradesh','India'))
+async function finishRestock(d,t){
+ const log=q("INSERT OR REPLACE INTO mail_log(order_id,stage,outcome,updated) SELECT id,'Restock',?,? FROM restock_alerts WHERE id=? AND lease=?",d.ok===true?'Accepted':'Retry scheduled',new Date(t).toISOString(),d.id,d.lease)
+ const update=d.ok===true
+  ?q('DELETE FROM restock_alerts WHERE id=? AND lease=?',d.id,d.lease)
+  :q('UPDATE restock_alerts SET attempts=attempts+1,lease=NULL,until_ms=?+min(86400000,60000*(1<<min(attempts,10))) WHERE id=? AND lease=?',t,d.id,d.lease)
+ const receipt=q("INSERT INTO restock_counts(product,sent,last_sent) SELECT product,1,? FROM restock_alerts WHERE id=? AND lease=? ON CONFLICT(product) DO UPDATE SET sent=sent+1,last_sent=excluded.last_sent",new Date(t).toISOString(),d.id,d.lease)
+ await db.batch(d.ok===true?[log,receipt,update]:[log,update])
+ return json({})
+}
+
 async function gmailQueue(){
 let link=await gmailLink(),t=Date.now(),hash=await digestMail(r.headers.get('X-Mail-Key')||'')
 if(r.method!=='POST'||(hash!==link.active&&hash!==link.pairing))return reply('Denied',403)
@@ -212,19 +222,23 @@ if(!link.seen||t-link.seen>120000||link.quota!==d.quota)await q('UPDATE gmail_li
 if(!(d.quota>0))return json({})
 let lease=crypto.randomUUID()
 let job=await q('UPDATE gmail_jobs SET lease=?,until_ms=? WHERE id=(SELECT id FROM gmail_jobs ORDER BY rowid LIMIT 1) AND until_ms<? RETURNING id,data',lease,t+300000,t).first()
-if(!job)return nextRestock(lease,t)
+if(!job){
+ const pending=await nextRestock(lease,t)
+ const alert=await pending.clone().json()
+ if(!alert.id)return pending
+ const cfg=await config()
+ if(!cfg)return pending
+ const {id,to,subject,text,html}=alert
+ let ok=false
+ try{
+  const send=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cfg.token,'Idempotency-Key':'panchami/'+id},signal:AbortSignal.timeout(7000),body:JSON.stringify({from:'Panchami Sarees <'+cfg.sender+'>',reply_to:mailbox,to:[to],subject,text,html})})
+  ok=send.ok&&!!(await send.json()).id
+ }catch{}
+ return finishRestock({id,lease,ok},t)
+}
 return json(job?{id:job.id,lease,...JSON.parse(job.data)}:{})}
 if(d.action==='done'){
-if(String(d.id).startsWith('restock-')){
- const log=q("INSERT OR REPLACE INTO mail_log(order_id,stage,outcome,updated) SELECT id,'Restock',?,? FROM restock_alerts WHERE id=? AND lease=?",d.ok===true?'Accepted':'Retry scheduled',new Date(t).toISOString(),d.id,d.lease)
- const update=d.ok===true
-  ?q('DELETE FROM restock_alerts WHERE id=? AND lease=?',d.id,d.lease)
-  :q('UPDATE restock_alerts SET attempts=attempts+1,lease=NULL,until_ms=?+min(86400000,60000*(1<<min(attempts,10))) WHERE id=? AND lease=?',t,d.id,d.lease)
- const receipt=q("INSERT INTO restock_counts(product,sent,last_sent) SELECT product,1,? FROM restock_alerts WHERE id=? AND lease=? ON CONFLICT(product) DO UPDATE SET sent=sent+1,last_sent=excluded.last_sent",new Date(t).toISOString(),d.id,d.lease)
- await db.batch(d.ok===true?[log,receipt,update]:[log,update])
- return json({})
-}
-
+if(String(d.id).startsWith('restock-'))return finishRestock(d,t)
 await db.batch([q('INSERT OR REPLACE INTO mail_log(order_id,stage,outcome,updated) SELECT oid,stage,?,? FROM gmail_jobs WHERE id=? AND lease=?',d.ok===true?'Accepted':'Failed',new Date().toISOString(),d.id,d.lease),q('DELETE FROM gmail_jobs WHERE id=? AND lease=?',d.id,d.lease)])
 return json({})}
 return bad('Unknown action')}
@@ -240,7 +254,7 @@ function letter(o){
 const safe=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 let price=v=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})
 let num=o.id.replaceAll('-','').slice(0,12).toUpperCase()
-let link=new URL(r.url).origin+'/#track='+o.id
+let link='https://panchamisarees.com/#track='+o.id
 let [title,message]=({
 Confirmed:['We received your COD order','We’ll call to verify your order before dispatch. We’ll let you know when your order is packed.'],
 Paid:['Payment received','Your payment is confirmed. We’ll let you know when your order is packed.'],
@@ -272,16 +286,16 @@ return {subject:'Panchami Sarees order '+num+' — '+title,html,text:text+'\n\nF
 async function email(o){
 let outcome='Not configured'
 try{
-if((await gmailLink()).active){
+let cfg=await config()
+if(!cfg&&(await gmailLink()).active){
 if(!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(o.email))throw Error('Address')
 let msg={to:o.email,...letter(o)}
 await db.batch([q('INSERT OR IGNORE INTO gmail_jobs(id,oid,stage,data) VALUES (?,?,?,?)',crypto.randomUUID(),o.id,o.status,JSON.stringify(msg)),q('INSERT OR REPLACE INTO mail_log VALUES (?,?,?,?)',o.id,o.status,'Queued',new Date().toISOString())])
 return 'Queued'}
-let cfg=await config()
 if(cfg){
 outcome='Failed'
 let from=senderOk(cfg.sender)?'Panchami Sarees <'+cfg.sender+'>':cfg.sender
-let res=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cfg.token,'Idempotency-Key':'panchami/'+o.id+'/'+o.status},signal:AbortSignal.timeout(7000),body:JSON.stringify({from,to:[o.email],...letter(o)})})
+let res=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+cfg.token,'Idempotency-Key':'panchami/'+o.id+'/'+o.status},signal:AbortSignal.timeout(7000),body:JSON.stringify({from,to:[o.email],reply_to:mailbox,...letter(o)})})
 if(res.ok&&(await res.json()).id)outcome='Accepted'
 else outcome='Failed ('+res.status+')'
 }}catch{outcome='Failed'}
@@ -443,7 +457,7 @@ return json({})}
 if(p==='/api/dashboard'){
 let sender=(await db.prepare('SELECT sender FROM mail_sender WHERE id=1').first())?.sender||(env.RESEND_KEY&&env.FROM_EMAIL)||''
 let gm=await gmailLink()
-return json({sender:gm.active?mailbox:sender,gmail:!!gm.active,lastSeen:gm.seen,quota:gm.quota,orders:(await db.prepare("SELECT p.data,m.outcome FROM purchases p LEFT JOIN mail_log m ON p.id=m.order_id AND m.stage=json_extract(p.data,'$.status') ORDER BY p.rowid DESC").all()).results.map(x=>({...JSON.parse(x.data),mailState:x.outcome||'No record'})),coupons:(await db.prepare('SELECT * FROM discounts').all()).results})}
+return json({sender:sender||(gm.active?mailbox:''),domainSender:sender,gmail:!!gm.active,lastSeen:gm.seen,quota:gm.quota,orders:(await db.prepare("SELECT p.data,m.outcome FROM purchases p LEFT JOIN mail_log m ON p.id=m.order_id AND m.stage=json_extract(p.data,'$.status') ORDER BY p.rowid DESC").all()).results.map(x=>({...JSON.parse(x.data),mailState:x.outcome||'No record'})),coupons:(await db.prepare('SELECT * FROM discounts').all()).results})}
 if(p==='/api/details'){
 let values=productData(d)
 if(!values)return bad('Check the name, fabric, price and field lengths.')
@@ -1299,3 +1313,11 @@ const store56=store54
 const manager56=manager55
 .replace('Create ₹1 test</button>', 'Create ₹1 test</button><button type="button" class="cta" id="start56">Test store checkout on this device</button><p>Opens the store in this tab for up to 30 minutes. Choose test details. COD remains real.</p>')
 .replace('form.onsubmit=async event=>',()=>mobileAdmin56+'\nform.onsubmit=async event=>')
+
+const manager57=manager56
+.replace('sender,gmail,lastSeen,quota','sender,domainSender,gmail,lastSeen,quota')
+.replace("senderFlag.textContent=gmail?","senderFlag.textContent=domainSender?'Resend · '+domainSender:gmail?")
+.replace('resendPanel.hidden=gmail','resendPanel.hidden=false')
+.replace('disconnectMail.hidden=!sender;if(!senderEmail.value)senderEmail.value=sender',"disconnectMail.hidden=!domainSender;senderEmail.value=domainSender||'orders@panchamisarees.com'")
+.replace('Alternative · Resend','Resend · Customer emails')
+.replace('Use a verified domain and sending key.','Use a sending-only key for the verified domain. Replies go to panchamisarees.hyd@gmail.com. Keep Gmail connected for admin recovery and restock processing.')

@@ -141,7 +141,28 @@ assert(notice.text.includes('9000091299')&&notice.html.includes('9000091299'))
 assert.equal(notice.html.split('#track=').length,2)
 let pack={id:a.id,status:'Packed'}
 assert.equal((await call('/api/update',pack,key)).status,400)
-await ok('/api/update',{...pack,phoneVerified:true},key)
+{
+ const html=await scripts('/api/login',key)
+ assert(html.includes('sender,domainSender,gmail,lastSeen,quota')&&html.includes('resendPanel.hidden=false')&&html.includes('orders@panchamisarees.com'))
+ env.MAIL_WRAP_KEY=crypto.randomUUID().replaceAll('-','').slice(0,32)
+ const sender='orders@panchamisarees.com',token='re_'+crypto.randomUUID()
+ await ok('/api/mail-settings',{sender,token},key)
+ const original=globalThis.fetch
+ let payload
+ globalThis.fetch=async(url,opts)=>{
+  assert.equal(url,'https://api.resend.com/emails')
+  assert.equal(opts.headers.Authorization,'Bearer '+token)
+  payload=JSON.parse(opts.body)
+  return Response.json({id:'test'})
+ }
+ try{
+  await ok('/api/update',{...pack,phoneVerified:true},key)
+  assert.equal(payload.from,'Panchami Sarees <'+sender+'>')
+  assert.equal(payload.reply_to,'panchamisarees.hyd@gmail.com')
+  assert(payload.text.includes('https://panchamisarees.com/#track='))
+  assert.equal((await ok('/api/dashboard',{},key)).domainSender,sender)
+ }finally{globalThis.fetch=original;await ok('/api/mail-settings',{remove:true},key)}
+}
 let cancel={id:a.id,status:'Cancelled'}
 await ok('/api/update',cancel,key)
 assert.equal((await call('/api/update',cancel,key)).status,400)

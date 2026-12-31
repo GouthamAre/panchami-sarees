@@ -38,7 +38,7 @@ assert.notEqual(one.subject,two.subject)
 assert(one.html.includes(one.subject.slice(-12)))
 assert.equal(one.to,'test@example.com')
 assert.equal(two.to,'two@example.com')
-assert(one.text.includes('Silk & Gold')&&one.html.includes('https://test.invalid/saree/sample-a')&&one.html.includes('₹1,500'))
+assert(one.text.includes('Silk & Gold')&&one.html.includes('https://panchamisarees.com/saree/sample-a')&&one.html.includes('₹1,500'))
 assert.deepEqual(await next(),{})
 for(const job of [one,two])await send('/gmail-queue',{action:'done',id:job.id,lease:job.lease,ok:true})
 await send('/gmail-queue',{action:'done',id:one.id,lease:one.lease,ok:true})
@@ -58,3 +58,16 @@ q('UPDATE restock_alerts SET until_ms=0').run()
 assert.equal((await next()).id,job.id)
 console.log('Restock subscription, deduplication, inventory change, email payload, acknowledgement and retry passed')
 
+env.RESEND_KEY='re_'+crypto.randomUUID()
+env.FROM_EMAIL='orders@panchamisarees.com'
+q('UPDATE restock_alerts SET until_ms=0').run()
+let sent
+globalThis.fetch=async(url,opts)=>{
+ assert.equal(url,'https://api.resend.com/emails')
+ sent=JSON.parse(opts.body)
+ return Response.json({id:'test'})
+}
+assert.deepEqual(await next(),{})
+assert.equal(sent.from,'Panchami Sarees <orders@panchamisarees.com>')
+assert.equal(sent.reply_to,'panchamisarees.hyd@gmail.com')
+assert.equal((await stats()).sent[0].sent,3)
