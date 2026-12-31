@@ -3,3 +3,8 @@ site.tar.gz
 
 .env
 *.db
+
+.vercel/
+node_modules/
+.env.*
+
