@@ -57,7 +57,7 @@ if(p==='/backup/v1'){
   if(!item)return deny()
   return new Response(item.body,{headers:{...headers,'Content-Type':'application/octet-stream','X-Backup-ETag':item.etag||''}})
  }
- const tables=['purchases','inventory','product_details','categories','discounts','checkout_receipts']
+ const tables=['purchases','inventory','product_details','categories','discounts','checkout_receipts','restock_alerts','restock_counts']
  const rows=await db.batch(tables.map(name=>db.prepare('SELECT * FROM '+name)))
  const photos=[]
  let cursor
