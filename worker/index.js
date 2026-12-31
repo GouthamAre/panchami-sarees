@@ -167,7 +167,7 @@ if(p==='/admin-out'&&r.method==='POST'){
 }
 const reference=x=>String(x.name||'').trim().toUpperCase()==='CHANDU'
 const visible=async()=> (await catalogue()).filter(x=>!reference(x))
-if(p==='/api/login'&&await authorized())return page(manager53)
+if(p==='/api/login'&&await authorized())return page(manager55)
 if(p==='/restock'){
  if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
  if(!await limit('restock:'+ip,24,3600000))return reply('Please try again later.',429)
@@ -356,6 +356,28 @@ try{
 return json({id,lines:o.lines,date:o.date,amount:Math.round(total*100),mail:await email(o)})}
 
 
+if(p==='/api/razorpay-test'){
+ if(!/^rzp_test_[a-zA-Z0-9]{6,64}$/.test(d.id)||typeof d.secret!=='string'||!/^[A-Za-z0-9_-]{12,128}$/.test(d.secret))return bad('Use only Razorpay Test Mode credentials.')
+ if(!await limit('rztest:'+ip,30,600000))return reply('Please wait before testing again.',429)
+ const check=d.action==='check'
+ if(check?!/^plink_[a-zA-Z0-9]{6,64}$/.test(d.link):d.action!=='create')return bad('Invalid test request.')
+ const description='Panchami Sarees - Test only'
+ const response=await fetch('https://api.razorpay.com/v1/payment_links'+(check?'/'+d.link:''),{
+  method:check?'GET':'POST',redirect:'error',signal:AbortSignal.timeout(12000),
+  headers:{Authorization:'Basic '+btoa(d.id+':'+d.secret),'Content-Type':'application/json'},
+  body:check?undefined:JSON.stringify({amount:100,currency:'INR',description,accept_partial:false,expire_by:Math.floor(Date.now()/1000)+1800,notify:{sms:false,email:false},reminder_enable:false})
+ })
+ if(!response.ok)return bad('Razorpay rejected the request. Check your test keys and Payment Links access.')
+ const link=await response.json()
+ if(link.amount!==100||link.currency!=='INR'||link.description!==description||!/^plink_[a-zA-Z0-9]{6,64}$/.test(link.id)||(check&&link.id!==d.link))return bad('Unexpected Razorpay test details.')
+ if(check){
+  if(link.status==='paid'&&link.amount_paid!==100)return bad('Payment amount mismatch.')
+  return json({status:link.status})
+ }
+ const url=new URL(link.short_url)
+ if(url.protocol!=='https:'||!/(^|\.)(rzp\.io|rzp\.in|razorpay\.com)$/.test(url.hostname))return bad('Unexpected checkout URL.')
+ return json({link:link.id,url:url.href})
+}
 if(p==='/api/mail-settings'){
 if(d.gmail==='pair'){
 let token=crypto.randomUUID()+crypto.randomUUID()
@@ -448,7 +470,7 @@ id=id||crypto.randomUUID()
 await q('INSERT INTO categories(id,name,cover,members,visible) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cover=excluded.cover,members=excluded.members,visible=excluded.visible',id,name,cover,JSON.stringify(members),visible?1:0).run()
 if(previous&&previous.cover!==cover)await b.delete(previous.cover)
 return json({id})}
-if(['mail-settings','retry-mail','dashboard','stock','coupon','update','details'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
+if(['razorpay-test','mail-settings','retry-mail','dashboard','stock','coupon','update','details'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
 const extras=x=>(x?.customMetadata?.gallery||'').split(',').filter(v=>/^gallery-[a-f0-9-]+$/.test(v))
 if(r.method==='DELETE'){
 let old=await b.head(k)
@@ -1212,3 +1234,8 @@ const store54=store53
 .replace('<main id=collection>', '<main id=collection><button type="button" hidden id="wishHome" onclick="goHome()">← Back to home</button>')
 .replace("exitWishlist.hidden=!saved", "exitWishlist.hidden=!saved;document.getElementById('wishHome').hidden=!saved")
 .replace('</style>', 'body #collection #wishHome{border:1px solid #92163755;color:#851634;background:#fff9f5;border-radius:24px;padding:8px 16px;min-height:44px;margin-bottom:16px;font-size:14px}#wishHome[hidden]{display:none!important}</style>')
+
+const manager55=manager53
+.replace('<details id=mailSetup>',()=>"<details id=\"rzTest\"><summary>Razorpay · Test payments</summary>\n<p>₹1 simulation only. No real charge, store order, email or stock change. Use test details at checkout. The link expires in 30 minutes.</p>\n<form id=\"rzForm\" autocomplete=\"off\" method=\"post\">\n<label>Test Key ID<input id=\"rzId\" required placeholder=\"rzp_test_…\" pattern=\"rzp_test_[A-Za-z0-9]{6,64}\"></label>\n<label>Test Key Secret<input id=\"rzSecret\" type=\"password\" required autocomplete=\"off\" minlength=\"12\" maxlength=\"128\"></label>\n<button class=\"cta\" type=\"submit\">Create ₹1 test</button></form>\n<a hidden id=\"rzOpen\" target=\"_blank\" rel=\"noopener noreferrer\">Open Razorpay test checkout ↗</a>\n<button hidden type=\"button\" class=\"cta\" id=\"rzCheck\">Check test payment</button>\n<button type=\"button\" id=\"rzClear\">Clear test credentials</button>\n<p role=\"status\" id=\"rzResult\"></p></details>"+'<details id=mailSetup>')
+.replace("async function dashboard(){",()=>"{\n const el=id=>document.getElementById(id)\n const form=el('rzForm'),openLink=el('rzOpen'),check=el('rzCheck'),result=el('rzResult')\n let auth,link,version=0\n function clearTest(){\n  version++;auth=null;link=null;form.reset();form.hidden=false;form.querySelector('button').disabled=false\n  openLink.hidden=check.hidden=true;openLink.removeAttribute('href');result.textContent=''\n }\n el('rzClear').onclick=clearTest\n window.addEventListener('pagehide',clearTest)\n el('rzTest').ontoggle=()=>{if(!el('rzTest').open)clearTest()}\n form.onsubmit=async event=>{\n  event.preventDefault()\n  const ticket=++version\n  auth={id:el('rzId').value.trim(),secret:el('rzSecret').value.trim()}\n  form.reset();form.hidden=true;result.textContent='Creating test link…'\n  try{\n   const data=await api('/api/razorpay-test',{...auth,action:'create'},key)\n   if(ticket!==version)return\n   link=data.link;openLink.href=data.url;openLink.hidden=check.hidden=false;check.disabled=false\n   result.textContent='Open checkout, then return here to check the result.'\n  }catch(err){if(ticket===version){clearTest();result.textContent=err.message}}\n }\n check.onclick=async()=>{\n  const ticket=version\n  check.disabled=true;result.textContent='Checking Razorpay…'\n  try{\n   const data=await api('/api/razorpay-test',{...auth,action:'check',link},key)\n   if(ticket!==version)return\n   if(['paid','expired','cancelled'].includes(data.status))clearTest()\n   result.textContent=data.status==='paid'?'₹1 test payment verified. No real charge.':'Test link status · '+data.status\n  }catch(err){if(ticket===version)result.textContent=err.message}\n  finally{check.disabled=false}\n }\n}\n"+"async function dashboard(){")
+.replace('</style>','#rzTest{margin:14px 0;padding:16px;border:1px solid #dccbc3;border-radius:14px;background:#fffaf5}#rzTest summary{cursor:pointer;font-weight:bold}#rzTest label,#rzTest input{display:block;width:100%;margin:10px 0}#rzTest [hidden]{display:none!important}#rzTest a,#rzTest button{display:block;margin:14px 0;text-decoration:underline;min-height:42px}</style>')

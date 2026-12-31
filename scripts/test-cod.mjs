@@ -45,6 +45,30 @@ async function login(reset=false){
 }
 assert.equal((await call('/admin-auth',{password})).status,403)
 let key=await login(true)
+{
+ const html=await scripts('/api/login',key)
+ assert(html.includes('id="rzForm"')&&html.includes('form.onsubmit=async event'))
+ assert(!home.includes('id="rzForm"'))
+ const path='/api/razorpay-test',body={id:'rzp_test_abcdefghi',secret:crypto.randomUUID(),action:'create'}
+ assert.equal((await call(path,body)).status,403)
+ assert.equal((await call(path,{...body,id:'rzp_live_abcdefghi'},key)).status,400)
+ const original=globalThis.fetch
+ const link='plink_123456789'
+ let amount_paid=100
+ globalThis.fetch=async(url,opts)=>{
+  const create=opts.method==='POST'
+  assert.equal(url,'https://api.razorpay.com/v1/payment_links'+(create?'':'/'+link))
+  if(create)assert.equal(JSON.parse(opts.body).amount,100)
+  return Response.json({description:'Panchami Sarees - Test only',id:link,amount:100,currency:'INR',amount_paid,short_url:'https://rzp.io/i/example',status:'paid'})
+ }
+ try{
+  assert.deepEqual(await ok(path,body,key),{link,url:'https://rzp.io/i/example'})
+  const verify={...body,link,action:'check'}
+  assert.deepEqual(await ok(path,verify,key),{status:'paid'})
+  amount_paid=1
+  assert.equal((await call(path,verify,key)).status,400)
+ }finally{globalThis.fetch=original}
+}
 assert((await scripts('/api/login',key)).includes('async function signOut'))
 await ok('/admin-out',{},key)
 assert.equal((await call('/api/dashboard',{},key)).status,403)
