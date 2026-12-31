@@ -477,7 +477,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(store53)
+return page(store54)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -1199,3 +1199,16 @@ const manager53=manager51
 .replace("box.dataset.stage=o.status","box.dataset.orderId=o.id;box.open=openOrders.has(o.id);box.dataset.stage=o.status")
 .replace("'+o.mailState;box.append(mailLabel)", "'+(o.mailState==='Accepted'?'Accepted by sender · Inbox placement unknown':o.mailState);box.append(mailLabel)")
 .replace('</style>','#waitingPanel{margin:12px 0;padding:16px;border:1px solid #dccbc3;border-radius:14px;background:#fffaf5}#waitingPanel summary{cursor:pointer;font-weight:600}#waitingBody>div{display:flex;flex-wrap:wrap;justify-content:space-between;padding:10px 0;border-bottom:1px solid #eadbd4;gap:8px;overflow-wrap:anywhere}#waitingBody small,#orderFeedback{color:#6d2437}#reloadWaiting,#reloadOrders{min-height:44px;padding:9px 16px;margin-top:8px;background:#651d34;color:white;border-radius:25px}#reloadOrders:disabled{opacity:.65}</style>')
+
+const homeControls54="let lastWishAction=-Infinity\nfunction leaveWishlist(){\n if(location.hash==='#wishlist')history.replaceState(null,'',location.pathname+location.search)\n saved=false\n}\nfunction goHome(){\n leaveWishlist()\n if(location.hash==='#collection')history.replaceState(null,'',location.pathname+location.search)\n resetShop(false)\n toggleRefine(false)\n render()\n document.getElementById('brand').focus({preventScroll:true})\n window.scrollTo({top:0,left:0,behavior:'instant'})\n}\nwishButton.onclick=()=>{\n const now=performance.now()\n if(now-lastWishAction<450)return\n lastWishAction=now\n if(saved){goHome();return}\n history.pushState({wishlist:true},'',location.pathname+location.search+'#wishlist')\n shopView('saved')\n}\ndocument.getElementById('brand').addEventListener('click',event=>{\n if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();goHome()}\n})\nfunction restoreShopView(){\n const wasDetail=detail.open\n routeProduct()\n if(location.pathname.startsWith('/saree/'))return\n if(location.hash==='#wishlist'){\n  if(!saved)shopView('saved')\n  if(!wasDetail)requestAnimationFrame(()=>{if(saved&&!detail.open)collection.scrollIntoView({block:'start',behavior:'instant'})})\n }else if(saved){\n  goHome()\n  requestAnimationFrame(()=>{if(!saved&&!detail.open)window.scrollTo({top:0,behavior:'instant'})})\n }\n}"
+const store54=store53
+.replace(/wishButton\.onclick=.*\n/,()=>homeControls54+'\n')
+.replace('onclick="scrollTo(0,0)">Home','onclick="goHome()">Home')
+.replace('window.scrollTo(0,0)">Back to top','goHome()">Back to top')
+.replace("function shopView(kind=''){","function shopView(kind=''){\nif(kind!=='saved')leaveWishlist()")
+.replace("btn.onclick=()=>{saved=false;resetShop();","btn.onclick=()=>{leaveWishlist();resetShop();")
+.replace("window.addEventListener('popstate',routeProduct)", "window.addEventListener('popstate',restoreShopView)")
+.replace("initialProduct=false;routeProduct()", "initialProduct=false;restoreShopView()")
+.replace('<main id=collection>', '<main id=collection><button type="button" hidden id="wishHome" onclick="goHome()">← Back to home</button>')
+.replace("exitWishlist.hidden=!saved", "exitWishlist.hidden=!saved;document.getElementById('wishHome').hidden=!saved")
+.replace('</style>', 'body #collection #wishHome{border:1px solid #92163755;color:#851634;background:#fff9f5;border-radius:24px;padding:8px 16px;min-height:44px;margin-bottom:16px;font-size:14px}#wishHome[hidden]{display:none!important}</style>')

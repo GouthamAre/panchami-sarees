@@ -134,3 +134,33 @@ assert.match(home,/<div class=ribbon><span>Hyderabad, India<\/span>.*<span>Panch
 assert(home.includes('id="wishTop"')&&home.includes('rapidHeartTap()'))
 assert(home.includes('id="zoomLevel"')&&home.includes('function scalePhoto'))
 assert(home.includes('</section><section id="storeContact"'))
+
+{
+ assert(home.includes('onclick="goHome()">Home'))
+ assert(home.includes('id="wishHome" onclick="goHome()"'))
+ assert(home.includes("window.addEventListener('popstate',restoreShopView)"))
+ let time=0,logo,top=false
+ const location=new URL('https://example.org/')
+ const ctx={location,saved:false,likes:['silk'],wishButton:{},performance:{now:()=>time},
+ history:{pushState:(_,__,url)=>location.href=new URL(url,location),replaceState:(_,__,url)=>location.href=new URL(url,location)},
+ document:{getElementById:()=>({focus(){},addEventListener:(_,fn)=>logo=fn})},
+ window:{scrollTo:()=>top=true},requestAnimationFrame:fn=>fn(),detail:{open:false},
+ routeProduct(){ctx.detail.open=false},collection:{scrollIntoView:()=>top=false},
+ resetShop(){},toggleRefine(){},render(){},stockOnly:{}}
+ vm.runInNewContext(home.slice(home.indexOf('let lastWishAction='),home.indexOf('function showRecent()')),ctx)
+ const check=active=>{
+  assert.equal(ctx.saved,active)
+  assert.equal(location.hash,active?'#wishlist':'')
+  assert.equal(top,!active)
+  assert.deepEqual(ctx.likes,['silk'])
+ }
+ ctx.wishButton.onclick();ctx.wishButton.onclick();check(true)
+ time+=600;ctx.wishButton.onclick();check(false)
+ time+=600;ctx.wishButton.onclick();check(true)
+ location.hash='';ctx.restoreShopView();check(false)
+ location.hash='wishlist';ctx.restoreShopView();check(true)
+ ctx.detail.open=true;ctx.restoreShopView();check(true)
+ logo({preventDefault(){}});check(false)
+ ctx.restoreShopView();check(false)
+ location.hash='wishlist';ctx.restoreShopView();ctx.goHome();check(false)
+}
