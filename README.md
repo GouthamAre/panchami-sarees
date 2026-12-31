@@ -26,3 +26,18 @@ dist/
 ```
 
 `dist/server/index.js` is an ES module with a default export containing `fetch(request, env, ctx)`. Edit `worker/index.js`, not the generated file under `dist/`.
+
+## Panchami Sarees email
+
+- Incoming mail to orders@panchamisarees.com forwards through ImprovMX to panchamisarees.hyd@gmail.com. The alias is orders only. There is no catch-all.
+- GoDaddy manages the following MX records for panchamisarees.com.
+
+| Host | Priority | Destination |
+| --- | --- | --- |
+| @ | 10 | mx1.improvmx.com |
+| @ | 20 | mx2.improvmx.com |
+
+- Resend handles outgoing customer emails. Keep its DNS records separate from the incoming MX records. Keep Gmail connected for admin recovery and restock processing.
+- To verify forwarding, send a uniquely titled message from a different mailbox to orders@panchamisarees.com and check the business Gmail inbox and spam folder.
+
+The live forwarding rule and DNS records are managed outside Git. Deploying this repository does not create them.
