@@ -11,6 +11,10 @@
     {
       "pattern": "www.panchamisarees.com",
       "custom_domain": true
+    },
+    {
+      "pattern": "www.panchamisarees.com/*",
+      "zone_name": "panchamisarees.com"
     }
   ],
   "build": {
