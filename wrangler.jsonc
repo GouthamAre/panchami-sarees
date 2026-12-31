@@ -1,11 +1,34 @@
 {
- "name":"panchami-sarees",
- "main":"dist/cloudflare/index.js",
- "compatibility_date":"2026-01-01",
- "workers_dev":true,
- "build":{"command":"node scripts/cloudflare.mjs"},
- "assets":{"directory":"dist/cloudflare/assets","binding":"ASSETS"},
- "d1_databases":[{"binding":"DB","database_name":"panchami-store","database_id":"00000000-0000-0000-0000-000000000000","migrations_dir":"drizzle"}],
- "vars":{"COD":"no"}
+  "name": "panchami-sarees",
+  "main": "dist/cloudflare/index.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "panchamisarees.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.panchamisarees.com",
+      "custom_domain": true
+    }
+  ],
+  "build": {
+    "command": "node scripts/cloudflare.mjs"
+  },
+  "assets": {
+    "directory": "dist/cloudflare/assets",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "panchami-store",
+      "database_id": "4065f884-ccde-4e3f-8730-4a8e040828c0",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "vars": {
+    "COD": "no"
+  }
 }
-
