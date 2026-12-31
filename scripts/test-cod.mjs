@@ -84,6 +84,43 @@ assert.equal((await ok('/list')).length,1)
 assert.equal((await ok('/api/catalogue',null,key)).length,2)
 let d={method:'cod',cart:{test:1},name:'Test Shopper',address:'Example Street, Hyderabad',pin:'500001',state:'Telangana',phone:'9876543210',email:'test@example.invalid',total:1049,checkoutId:crypto.randomUUID(),accepted:'yes'}
 const buy='/store/buy',stock=()=>q("SELECT qty FROM inventory WHERE id='test'").first().qty
+{
+ const adminPage=await scripts('/api/login',key)
+ assert(adminPage.includes('id="start56"'))
+ assert(adminPage.includes("el('rzTest').open)clearTest()}\n document.getElementById('start56')")||adminPage.includes("document.getElementById('start56').onclick"))
+ for(const part of ['testOptions56();setPayment()', "if(data.method==='test'){await payTest56(data)",'id=testDone56','id=retry56'])assert(home.includes(part),part)
+ const start='/api/test-start',create='/store/test-order',verify='/store/test-verify'
+ const creds={id:'rzp_test_abcdefghi',secret:crypto.randomUUID()}
+ assert.equal((await call(start,creds)).status,403)
+ assert.equal((await call(start,{...creds,id:'rzp_live_abcdefgh'},key)).status,400)
+ const {pass}=await ok(start,creds,key)
+ const request={...d,method:'test',pass}
+ assert.equal((await call(create,{...request,pass:''})).status,403)
+ assert.equal((await call(create,{...request,total:1})).status,400)
+ const count=()=>q('SELECT count(*) AS n FROM purchases').first().n
+ const before=[stock(),count()],original=globalThis.fetch
+ let status='authorized'
+ globalThis.fetch=async(url,opts)=>{
+  if(opts.method==='POST'){
+   assert.equal(JSON.parse(opts.body).amount,104900)
+   return Response.json({id:'order_123456',currency:'INR',amount:104900})
+  }
+  return Response.json({id:'pay_123456',order_id:'order_123456',currency:'INR',amount:104900,status})
+ }
+ try{
+  const order=await ok(create,request)
+  assert.equal(order.order,'order_123456')
+  const {createHmac}=await import('node:crypto')
+  const proof={pass,razorpay_order_id:order.order,razorpay_payment_id:'pay_123456',razorpay_signature:createHmac('sha256',creds.secret).update('order_123456|pay_123456').digest('hex')}
+  assert.equal((await call(verify,proof)).status,400)
+  status='captured'
+  assert.equal((await call(verify,{...proof,razorpay_signature:'0'.repeat(64)})).status,400)
+  assert.equal((await ok(verify,proof)).verified,true)
+  assert.deepEqual([stock(),count()],before)
+  q("UPDATE shop_settings SET value=json_set(value,'$.expires',0) WHERE key LIKE 'rz56:%'").run()
+  assert.equal((await call(verify,proof)).status,403)
+ }finally{globalThis.fetch=original}
+}
 for(const [pin,state] of [['110001','Delhi'],['560001','Karnataka'],['500072','Telangana'],['400001','Maharashtra'],['600001','Tamil Nadu']]){
  assert.equal((await (await call('/delivery/'+pin)).json()).state,state)
 }

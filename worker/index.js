@@ -167,7 +167,7 @@ if(p==='/admin-out'&&r.method==='POST'){
 }
 const reference=x=>String(x.name||'').trim().toUpperCase()==='CHANDU'
 const visible=async()=> (await catalogue()).filter(x=>!reference(x))
-if(p==='/api/login'&&await authorized())return page(manager55)
+if(p==='/api/login'&&await authorized())return page(manager56)
 if(p==='/restock'){
  if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
  if(!await limit('restock:'+ip,24,3600000))return reply('Please try again later.',429)
@@ -296,7 +296,44 @@ return json({mail:await email(o),status:o.status})}
 async function commerce(){
 if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
 let d=await r.json()
-if(p==='/store/quote'||p==='/store/buy'){
+async function testKey56(secret){
+ return crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',enc.encode('test-key:'+secret)),'AES-GCM',false,['encrypt','decrypt'])
+}
+if(p==='/api/test-start'){
+ if(!await authorized())return reply('Sign in again.',403)
+ if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
+ if(typeof d.id!=='string'||!/^rzp_test_[a-zA-Z0-9]{6,64}$/.test(d.id)||typeof d.secret!=='string'||!/^[A-Za-z0-9_-]{12,128}$/.test(d.secret))return bad('Use Razorpay Test Mode keys only.')
+ const pass=crypto.randomUUID()+crypto.randomUUID(),iv=crypto.getRandomValues(new Uint8Array(12)),expires=now+1800000
+ const sealed=await crypto.subtle.encrypt({name:'AES-GCM',iv},await testKey56(pass),enc.encode(JSON.stringify([d.id,d.secret])))
+ await db.batch([q("DELETE FROM shop_settings WHERE key LIKE 'rz56:%' AND json_extract(value,'$.expires')<=?",now),q('INSERT INTO shop_settings VALUES (?,?)','rz56:'+await digestMail(pass),JSON.stringify({expires,owner:await digestMail(token),iv:[...iv],sealed:[...new Uint8Array(sealed)]}))])
+ return json({pass,expires})
+}
+async function testSession56(pass){
+ if(typeof pass!=='string'||pass.length!==72)return
+ const ref='rz56:'+await digestMail(pass)
+ const row=await q("SELECT value FROM shop_settings JOIN shop_sessions ON token=json_extract(value,'$.owner') WHERE key=? AND expires>? AND json_extract(value,'$.expires')>?",ref,now,now).first()
+ if(!row)return
+ const state=JSON.parse(row.value)
+ const [id,secret]=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(state.iv)},await testKey56(pass),new Uint8Array(state.sealed))))
+ async function request(path,body){
+  const res=await fetch('https://api.razorpay.com/v1/'+path,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Basic '+btoa(id+':'+secret),'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  if(!res.ok)throw Error('Razorpay test request failed')
+  return res.json()
+ }
+ return {ref,state,id,secret,request}
+}
+if(p==='/store/test-verify'){
+ const test=await testSession56(d.pass)
+ if(!test)return reply('Test session expired. Restart from Admin.',403)
+ const {state,secret,request}=test
+ if(!state.order||state.order!==d.razorpay_order_id||!/^pay_[a-zA-Z0-9]{5,64}$/.test(d.razorpay_payment_id)||!/^[a-f0-9]{64}$/.test(d.razorpay_signature))return bad('Invalid test payment.')
+ const key=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify'])
+ if(!await crypto.subtle.verify('HMAC',key,Uint8Array.from(d.razorpay_signature.match(/../g),x=>parseInt(x,16)),enc.encode(state.order+'|'+d.razorpay_payment_id)))return bad('Invalid payment signature.')
+ const payment=await request('payments/'+d.razorpay_payment_id)
+ if(payment.id!==d.razorpay_payment_id||payment.order_id!==state.order||payment.currency!=='INR'||payment.amount!==state.amount||payment.status!=='captured')return bad('Test payment not captured. Check Razorpay Test Mode and retry verification.')
+ return json({verified:true,amount:state.amount,id:state.order})
+}
+if(p==='/store/quote'||p==='/store/buy'||p==='/store/test-order'){
 let receipt,fingerprint
 const purchase=p==='/store/buy'
 const replay=async()=>{
@@ -332,6 +369,17 @@ const issue43=deliveryIssue(d)
 if(issue43)return bad(issue43[1])
 if(!serviceArea[d.pin])return bad('Delivery is unavailable for this PIN code. Please check the PIN.')
 if(serviceArea[d.pin]!==d.state)return bad('This PIN code is in '+serviceArea[d.pin]+'. Check the selected state or PIN code.')
+if(p==='/store/test-order'){
+ const test=await testSession56(d.pass)
+ if(!test)return reply('Test session expired. Restart from Admin.',403)
+ if(d.accepted!=='yes'||!await limit('rz56:'+test.ref,15,600000))return bad('Check acceptance or retry later.')
+ const amount=Math.round(total*100)
+ let order
+ try{order=await test.request('orders',{currency:'INR',amount,receipt:'T-'+crypto.randomUUID()})}catch{return bad('Check your Razorpay test keys in Admin and retry.')}
+ if(order.currency!=='INR'||order.amount!==amount||!/^order_[a-zA-Z0-9]{5,64}$/.test(order.id))return bad('Unexpected test order.')
+ await q('UPDATE shop_settings SET value=? WHERE key=?',JSON.stringify({...test.state,order:order.id,amount}),test.ref).run()
+ return json({key:test.id,order:order.id,amount})
+}
 let id=Array.from(crypto.getRandomValues(new Uint8Array(10)),n=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n%32]).join(''),online=false
 if(online?!pay:env.COD!=='yes')return bad('Checkout is not enabled yet')
 let o={id,lines,total,code,name:d.name,email:d.email,phone:d.phone,address:d.address+', '+d.state,state:d.state,pin:d.pin,status:online?'Awaiting payment':'Confirmed',method:online?'Razorpay':'COD',date:new Date().toISOString(),awb:'',url:''}
@@ -470,7 +518,7 @@ id=id||crypto.randomUUID()
 await q('INSERT INTO categories(id,name,cover,members,visible) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cover=excluded.cover,members=excluded.members,visible=excluded.visible',id,name,cover,JSON.stringify(members),visible?1:0).run()
 if(previous&&previous.cover!==cover)await b.delete(previous.cover)
 return json({id})}
-if(['razorpay-test','mail-settings','retry-mail','dashboard','stock','coupon','update','details'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
+if(['test-start','razorpay-test','mail-settings','retry-mail','dashboard','stock','coupon','update','details'].includes(k))return commerce().catch(()=>bad('Check details and retry'))
 const extras=x=>(x?.customMetadata?.gallery||'').split(',').filter(v=>/^gallery-[a-f0-9-]+$/.test(v))
 if(r.method==='DELETE'){
 let old=await b.head(k)
@@ -499,7 +547,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(store54)
+return page(store56)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -1239,3 +1287,15 @@ const manager55=manager53
 .replace('<details id=mailSetup>',()=>"<details id=\"rzTest\"><summary>Razorpay · Test payments</summary>\n<p>₹1 simulation only. No real charge, store order, email or stock change. Use test details at checkout. The link expires in 30 minutes.</p>\n<form id=\"rzForm\" autocomplete=\"off\" method=\"post\">\n<label>Test Key ID<input id=\"rzId\" required placeholder=\"rzp_test_…\" pattern=\"rzp_test_[A-Za-z0-9]{6,64}\"></label>\n<label>Test Key Secret<input id=\"rzSecret\" type=\"password\" required autocomplete=\"off\" minlength=\"12\" maxlength=\"128\"></label>\n<button class=\"cta\" type=\"submit\">Create ₹1 test</button></form>\n<a hidden id=\"rzOpen\" target=\"_blank\" rel=\"noopener noreferrer\">Open Razorpay test checkout ↗</a>\n<button hidden type=\"button\" class=\"cta\" id=\"rzCheck\">Check test payment</button>\n<button type=\"button\" id=\"rzClear\">Clear test credentials</button>\n<p role=\"status\" id=\"rzResult\"></p></details>"+'<details id=mailSetup>')
 .replace("async function dashboard(){",()=>"{\n const el=id=>document.getElementById(id)\n const form=el('rzForm'),openLink=el('rzOpen'),check=el('rzCheck'),result=el('rzResult')\n let auth,link,version=0\n function clearTest(){\n  version++;auth=null;link=null;form.reset();form.hidden=false;form.querySelector('button').disabled=false\n  openLink.hidden=check.hidden=true;openLink.removeAttribute('href');result.textContent=''\n }\n el('rzClear').onclick=clearTest\n window.addEventListener('pagehide',clearTest)\n el('rzTest').ontoggle=()=>{if(!el('rzTest').open)clearTest()}\n form.onsubmit=async event=>{\n  event.preventDefault()\n  const ticket=++version\n  auth={id:el('rzId').value.trim(),secret:el('rzSecret').value.trim()}\n  form.reset();form.hidden=true;result.textContent='Creating test link…'\n  try{\n   const data=await api('/api/razorpay-test',{...auth,action:'create'},key)\n   if(ticket!==version)return\n   link=data.link;openLink.href=data.url;openLink.hidden=check.hidden=false;check.disabled=false\n   result.textContent='Open checkout, then return here to check the result.'\n  }catch(err){if(ticket===version){clearTest();result.textContent=err.message}}\n }\n check.onclick=async()=>{\n  const ticket=version\n  check.disabled=true;result.textContent='Checking Razorpay…'\n  try{\n   const data=await api('/api/razorpay-test',{...auth,action:'check',link},key)\n   if(ticket!==version)return\n   if(['paid','expired','cancelled'].includes(data.status))clearTest()\n   result.textContent=data.status==='paid'?'₹1 test payment verified. No real charge.':'Test link status · '+data.status\n  }catch(err){if(ticket===version)result.textContent=err.message}\n  finally{check.disabled=false}\n }\n}\n"+"async function dashboard(){")
 .replace('</style>','#rzTest{margin:14px 0;padding:16px;border:1px solid #dccbc3;border-radius:14px;background:#fffaf5}#rzTest summary{cursor:pointer;font-weight:bold}#rzTest label,#rzTest input{display:block;width:100%;margin:10px 0}#rzTest [hidden]{display:none!important}#rzTest a,#rzTest button{display:block;margin:14px 0;text-decoration:underline;min-height:42px}</style>')
+
+const mobileScript56="function mobileTest(){\n try{return JSON.parse(sessionStorage.rz56||'null')}catch{return null}\n}\nfunction testOptions56(){\n if(!mobileTest())return\n method.add(new Option('Razorpay · TEST ONLY','test'))\n method.value='test'\n}\nasync function payTest56(data){\n const session=mobileTest()\n if(!session||session.expires<Date.now())throw Error('Test expired. Reopen Admin → Orders to start again.')\n const o=await api('/store/test-order',{...data,pass:session.pass,cart:purchase,code:promo.value,total:quoteTotal})\n if(!window.Razorpay)await new Promise((ok,fail)=>{\n  const script=document.createElement('script')\n  script.src='https://checkout.razorpay.com/v1/checkout.js'\n  script.onload=ok;script.onerror=()=>fail(Error('Razorpay could not load. Check your connection.'))\n  document.head.append(script)\n })\n const options={key:o.key,order_id:o.order,currency:'INR',amount:o.amount,name:'Panchami Sarees',description:'TEST ONLY · No dispatch',prefill:{name:data.name,email:data.email,contact:data.phone}}\n checkoutPage.close()\n try{\n  const result=await new Promise((resolve,reject)=>{\n   const gateway=new window.Razorpay({...options,handler:resolve,modal:{ondismiss:()=>reject(Error('Test cancelled. No order placed.'))}})\n   gateway.open()\n  })\n  sessionStorage.pending56=JSON.stringify(result)\n  await verifyTest56()\n }catch(err){if(!checkoutPage.open)checkoutPage.showModal();throw err}\n}\nasync function verifyTest56(){\n const result=JSON.parse(sessionStorage.pending56)\n const response=await api('/store/test-verify',{...result,pass:mobileTest().pass})\n if(!response.verified)throw Error('Payment not verified.')\n delete sessionStorage.pending56\n if(checkoutPage.open)checkoutPage.close()\n if(bag.open)bag.close()\n if(detail.open)detail.close()\n document.getElementById('testReceipt56').textContent=money(response.amount/100)+' · '+response.id\n document.getElementById('testDone56').showModal()\n}\ndocument.getElementById('retry56').onclick=async()=>{\n try{await verifyTest56()}catch(err){orderError.textContent=err.message}\n}\ndocument.getElementById('exit56').onclick=()=>{delete sessionStorage.rz56;delete sessionStorage.pending56;location.reload()}"
+const mobileAdmin56="document.getElementById('start56').onclick=async event=>{\n if(!form.reportValidity())return\n const btn=event.currentTarget\n btn.disabled=true\n try{\n  const session=await api('/api/test-start',{id:el('rzId').value.trim(),secret:el('rzSecret').value.trim()},key)\n  form.reset()\n  sessionStorage.rz56=JSON.stringify(session)\n  delete sessionStorage.pending56\n  location.replace('/')\n }catch(err){result.textContent=err.message;btn.disabled=false}\n}"
+const store56=store54
+.replace('<dialog id=checkoutPage', '<dialog id=testDone56><h2>Test payment verified</h2><p id=testReceipt56 style="overflow-wrap:anywhere"></p><p>No real order or delivery. Your bag is unchanged.</p><button class=cta onclick="this.closest(\'dialog\').close()">Continue testing</button><button type=button id=exit56>End test mode</button></dialog><dialog id=checkoutPage')
+.replace('<p id=payNote>', '<button type=button hidden id=retry56>Retry test verification</button><p id=payNote>')
+.replace('function setPayment(){',()=>mobileScript56+'\nfunction setPayment(){\ndocument.getElementById("retry56").hidden=!sessionStorage.pending56||method.value!=="test";if(method.value==="test"){payNote.textContent="Test only · Use test details. No real charge or dispatch.";placeOrder.textContent="Test Razorpay · "+money(quoteTotal);return}')
+.replace('setPayment();if(quoteTotal>10000)', 'testOptions56();setPayment();if(quoteTotal>10000)')
+.replace("let saved;try{saved=JSON.parse(sessionStorage.codRetry", "if(data.method==='test'){await payTest56(data);return}if(mobileTest()&&!confirm('This COD order is REAL and will be dispatched. Continue?'))return;let saved;try{saved=JSON.parse(sessionStorage.codRetry")
+const manager56=manager55
+.replace('Create ₹1 test</button>', 'Create ₹1 test</button><button type="button" class="cta" id="start56">Test store checkout on this device</button><p>Opens the store in this tab for up to 30 minutes. Choose test details. COD remains real.</p>')
+.replace('form.onsubmit=async event=>',()=>mobileAdmin56+'\nform.onsubmit=async event=>')
