@@ -139,8 +139,8 @@ async function signIn(){
   const id=crypto.randomUUID(),code=String(crypto.getRandomValues(new Uint32Array(1))[0]%100000000).padStart(8,'0')
   const text='Panchami Sarees password reset code: '+code+'. Expires in 10 minutes. Never share this code. Ignore unsolicited requests.'
   const proof=await digestMail(JSON.stringify(['password-reset',id,code,record?.value]))
-  await db.batch([q('DELETE FROM shop_sessions WHERE expires<=?',now),q('DELETE FROM shop_limits WHERE expires<=?',now),q("DELETE FROM shop_settings WHERE key LIKE 'otp:%' AND json_extract(value,'$.expires')<=?",now),q('INSERT INTO shop_settings VALUES (?,?)','otp:'+id,JSON.stringify({proof,expires:now+600000})),q('INSERT INTO gmail_jobs(id,oid,stage,data) VALUES (?,?,?,?)',id,id,'Admin',JSON.stringify({to:mailbox,subject:'Panchami password reset code',text,html:'<p>'+text+'</p>'})),audit('Code requested')])
-  return json({challenge:id})
+  await db.batch([q('DELETE FROM shop_sessions WHERE expires<=?',now),q('DELETE FROM shop_limits WHERE expires<=?',now),q("DELETE FROM shop_settings WHERE key LIKE 'otp:%' AND json_extract(value,'$.expires')<=?",now),q('INSERT INTO shop_settings VALUES (?,?)','otp:'+id,JSON.stringify({proof,expires:now+600000})),q('INSERT INTO gmail_jobs(id,oid,stage,data) VALUES (?,?,?,?)',id,id,'Admin',JSON.stringify({to:mailbox,subject:'Panchami password reset code - PS'+id.slice(0,8).toUpperCase(),text,html:'<p>'+text+'</p>'})),audit('Code requested')])
+  return json({challenge:id,expires:now+600000})
  }
  if(!validPassword)return bad('Use a password of 12–128 characters.')
  if(typeof d.challenge!=='string'||typeof d.code!=='string'||!/^\d{8}$/.test(d.code))return denied()
@@ -159,6 +159,12 @@ async function signIn(){
  ops.push(q('INSERT INTO shop_sessions VALUES (?,?)',await digestMail(session),now+3600000),audit('Signed in'))
  await db.batch(ops)
  return json({session})
+}
+if(p==='/admin-reset-status'&&r.method==='POST'){
+ const id=r.headers.get('X-Reset-Request')
+ if(!/^[a-f0-9-]{36}$/.test(id||''))return bad('Invalid request')
+ const row=await q("SELECT outcome FROM mail_log WHERE order_id=? AND stage='Admin'",id).first()
+ return json({state:row?.outcome||'Queued'})
 }
 if(p==='/admin-auth')return signIn().catch(()=>bad('Sign-in unavailable. Please try again.'))
 if(p==='/admin-out'&&r.method==='POST'){
@@ -1008,11 +1014,42 @@ const gate=html.split('<nav>')[0].replace(/<div class=notice>.*?<\/div>/,'')+`</
 </div>
 <p id="msg" role="alert"></p>
 <button class="cta" id="signButton">Sign in</button>
-<button class="textLink" type="button" id="switchMode">Forgot password?</button>
+<button class="textLink" type="button" hidden id="again">Request another code</button><button class="textLink" type="button" id="switchMode">Forgot password?</button>
 </form><a href="/">← Return to store</a></main><script>
 const el=id=>document.getElementById(id)
 let mode='login',challenge=''
+let resetTimer
+function watchReset(id,expires){
+ const ref='PS'+id.slice(0,8).toUpperCase()
+ const help=el('recoveryHelp')
+ const status=document.createElement('span')
+ const link=document.createElement('a')
+ link.href='https://mail.google.com/mail/?authuser=panchamisarees.hyd@gmail.com#search/'+encodeURIComponent('in:anywhere subject:'+ref)
+ link.target='_blank';link.rel='noopener noreferrer';link.textContent='Find '+ref+' in Gmail (including Spam)'
+ link.style.cssText='display:block;margin:10px 0;overflow-wrap:anywhere;color:#751734;text-decoration:underline'
+ status.setAttribute('role','status')
+ help.replaceChildren(status,link)
+ const deadline=new Date(expires).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST'
+ status.textContent='Code requested. Gmail usually picks it up within a minute. Keep this page open.'
+ async function poll(){
+  if(challenge!==id)return
+  if(Date.now()>=expires){status.textContent='This code has expired. Request another code.';return}
+  try{
+   const res=await fetch('/admin-reset-status',{method:'POST',headers:{'X-Reset-Request':id}})
+   if(!res.ok)throw Error()
+   const {state}=await res.json()
+   if(challenge!==id)return
+   if(state==='Accepted'){status.textContent='Gmail accepted the email. Use the code from message '+ref+' before '+deadline+'.';resetTimer=setTimeout(poll,Math.max(0,expires-Date.now()));return}
+   if(state==='Failed'){status.textContent='Gmail could not send the email. Request another code.';return}
+  }catch{if(challenge!==id)return;status.textContent='Checking email status. You can still look for '+ref+' in Gmail.'}
+  resetTimer=setTimeout(poll,6000)
+ }
+ poll()
+}
+el('again').onclick=()=>changeMode('request')
 function changeMode(next){
+ clearTimeout(resetTimer)
+ el('again').hidden=next!=='set'
  mode=next
  const normal=mode==='login',setting=mode==='set'
  if(!setting)challenge=''
@@ -1035,17 +1072,17 @@ el('auth').onsubmit=async e=>{
  if(submit.disabled)return
  if(mode==='set'&&el('newSecret').value!==el('repeatSecret').value){notice.textContent='The passwords do not match.';return}
  const body=mode==='login'?{password:el('secret').value}:mode==='request'?{reset:true}:{reset:true,challenge,code:el('loginCode').value,password:el('newSecret').value}
- submit.disabled=toggle.disabled=true
+ submit.disabled=toggle.disabled=el('again').disabled=true
  notice.textContent=''
  try{
  const res=await fetch('/admin-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
  if(!res.ok){notice.textContent=await res.text();return}
  const data=await res.json()
- if(data.challenge){challenge=data.challenge;changeMode('set');return}
+ if(data.challenge){challenge=data.challenge;changeMode('set');watchReset(challenge,data.expires);return}
  const r=await fetch('/api/login',{headers:{'X-Key':data.session}})
  if(!r.ok)throw Error()
  const markup=await r.text();el('auth').reset();document.open();window.access=data.session;document.write(markup);document.close()
- }catch{notice.textContent='Connection interrupted. Please try signing in again.'}finally{submit.disabled=toggle.disabled=false}
+ }catch{notice.textContent='Connection interrupted. Please try signing in again.'}finally{submit.disabled=toggle.disabled=el('again').disabled=false}
 }
 
 </script>`
