@@ -445,6 +445,14 @@ if(p==='/store/test-order'){
  if(!test)return reply('Test session expired. Restart from Admin.',403)
  if(d.accepted!=='yes'||!await limit('rz56:'+test.ref,15,600000))return bad('Check acceptance or retry later.')
  const amount=Math.round(total*100)
+ if(d.method==='testqr'){
+  let qr
+  try{
+   qr=await test.request('payments/qr_codes',{type:'upi_qr',name:'Panchami test',usage:'single_use',fixed_amount:true,payment_amount:amount,description:'Test only - no dispatch',close_by:Math.floor(now/1000)+900})
+  }catch{return bad('Razorpay could not create a test QR. Check your test keys and QR Codes access in Razorpay.')}
+  if(qr.type!=='upi_qr'||qr.usage!=='single_use'||qr.fixed_amount!==true||qr.payment_amount!==amount||qr.status!=='active'||!/^qr_[A-Za-z0-9]+$/.test(qr.id)||!/^https:\/\/([a-z0-9-]+\.)*(rzp\.io|rzp\.in|razorpay\.com)\//i.test(qr.image_url))return bad('Unexpected test QR details.')
+  return json({qr:qr.id,image:qr.image_url,amount})
+ }
  let order
  try{order=await test.request('orders',{currency:'INR',amount,receipt:'T-'+crypto.randomUUID()})}catch{return bad('Check your Razorpay test keys in Admin and retry.')}
  if(order.currency!=='INR'||order.amount!==amount||!/^order_[a-zA-Z0-9]{5,64}$/.test(order.id))return bad('Unexpected test order.')
@@ -628,7 +636,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(codOpen?store56:enquiryStore)
+return page(testCheckout(codOpen?store56:enquiryStore))
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -1409,7 +1417,7 @@ const store56=store54
 .replace('setPayment();if(quoteTotal>10000)', 'testOptions56();setPayment();if(quoteTotal>10000)')
 .replace("let saved;try{saved=JSON.parse(sessionStorage.codRetry", "if(data.method==='test'){await payTest56(data);return}if(mobileTest()&&!confirm('This COD order is REAL and will be dispatched. Continue?'))return;let saved;try{saved=JSON.parse(sessionStorage.codRetry")
 const manager56=manager55
-.replace('Create ₹1 test</button>', 'Create ₹1 test</button><button type="button" class="cta" id="start56">Test store checkout on this device</button><p>Opens the store in this tab for up to 30 minutes. Choose test details. COD remains real.</p>')
+.replace('Create ₹1 test</button>', 'Create ₹1 test</button><button type="button" class="cta" id="start56">Test Razorpay &amp; UPI QR in store</button><p>Use Test Mode keys. Add a saree, open your bag and select Test checkout. Choose Razorpay or a UPI QR preview. Use sample contact details. This session lasts 30 minutes. COD remains real.</p>')
 .replace('form.onsubmit=async event=>',()=>mobileAdmin56+'\nform.onsubmit=async event=>')
 
 const manager57=manager56
@@ -1516,3 +1524,41 @@ const enquiryStore=store56.replace('<p>Cash on delivery</p>','').replace(' · Ca
  const lines=items.filter(x=>cart[x.id]).map(x=>cart[x.id]+' × '+x.name+' '+location.origin+'/saree/'+encodeURIComponent(x.id))
  if(lines.length)location.href='https://wa.me/919000091299?text='+encodeURIComponent(['Hello Panchami Sarees, can I order these sarees?',...lines].join('\\n'))
  }`)
+
+function testCheckout(html){
+ return html
+ .replace('<dialog id=testDone56>',`<dialog id="testQr" aria-labelledby="qrTitle" style="width:min(92vw,390px);text-align:center;padding:24px;border:0;border-radius:20px;background:#fffaf6;color:#58172d">
+ <strong>TEST MODE</strong><h2 id="qrTitle">UPI QR preview</h2><div id="qrAmount"></div>
+ <img id="qrPicture" alt="Razorpay test QR code" referrerpolicy="no-referrer" style="display:block;width:100%;max-width:280px;margin:14px auto">
+ <p id="qrInfo"></p><p>Test codes cannot be paid with a UPI app. No money will move and no order will be placed.</p>
+ <button type="button" class="cta" onclick="this.closest('dialog').close()">Back to checkout</button></dialog><dialog id=testDone56>`)
+ .replace("try{return JSON.parse(sessionStorage.rz56||'null')}", "try{const t=JSON.parse(sessionStorage.rz56||'null');return t?.expires>Date.now()?t:null}")
+ .replace('function testOptions56(){',`
+ if(mobileTest()){
+  review.querySelector('button').textContent='Test checkout · Razorpay / UPI QR'
+  review.onsubmit=e=>{e.preventDefault();beginCheckout()}
+  const stop=document.createElement('button')
+  stop.type='button';stop.textContent='End test mode';stop.className='cta'
+  stop.onclick=()=>document.getElementById('exit56').click()
+  review.append(stop)
+ }
+ function testOptions56(){`)
+ .replace("method.add(new Option('Razorpay · TEST ONLY','test'))","method.replaceChildren(new Option('Razorpay · Test payment','test'),new Option('UPI QR · Test preview','testqr'))")
+ .replace('if(quoteTotal>10000)', 'if(!mobileTest()&&quoteTotal>10000)')
+ .replace('if(method.value==="test"){',`if(method.value==='testqr'){
+  payNote.textContent='Preview only. Test QR codes cannot accept payments.'
+  placeOrder.textContent='Show test QR · '+money(quoteTotal);return
+ }if(method.value==="test"){`)
+ .replace("if(data.method==='test'){await payTest56", "if(['test','testqr'].includes(data.method)){await payTest56")
+ .replace('if(!window.Razorpay)await',`if(data.method==='testqr'){
+  const image=document.getElementById('qrPicture'),info=document.getElementById('qrInfo')
+  document.getElementById('qrAmount').textContent=money(o.amount/100)
+  info.textContent='Loading preview…'
+  image.onload=()=>info.textContent=o.qr
+  image.onerror=()=>info.textContent='Preview unavailable. Check QR Codes in the Razorpay test dashboard.'
+  image.src=o.image
+  document.getElementById('testQr').showModal()
+  return
+ }
+ if(!window.Razorpay)await`)
+}

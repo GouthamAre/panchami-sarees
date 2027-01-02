@@ -88,7 +88,7 @@ const buy='/store/buy',stock=()=>q("SELECT qty FROM inventory WHERE id='test'").
  const adminPage=await scripts('/api/login',key)
  assert(adminPage.includes('id="start56"'))
  assert(adminPage.includes("el('rzTest').open)clearTest()}\n document.getElementById('start56')")||adminPage.includes("document.getElementById('start56').onclick"))
- for(const part of ['testOptions56();setPayment()', "if(data.method==='test'){await payTest56(data)",'id=testDone56','id=retry56'])assert(home.includes(part),part)
+ for(const part of ['testOptions56();setPayment()', "if(['test','testqr'].includes(data.method)){await payTest56(data)",'id=testDone56','id=retry56'])assert(home.includes(part),part)
  const start='/api/test-start',create='/store/test-order',verify='/store/test-verify'
  const creds={id:'rzp_test_abcdefghi',secret:crypto.randomUUID()}
  assert.equal((await call(start,creds)).status,403)
@@ -108,6 +108,17 @@ const buy='/store/buy',stock=()=>q("SELECT qty FROM inventory WHERE id='test'").
   return Response.json({id:'pay_123456',order_id:'order_123456',currency:'INR',amount:104900,status})
  }
  try{
+  const mockOrder=globalThis.fetch
+  globalThis.fetch=async(url,opts)=>{
+   assert.equal(url,'https://api.razorpay.com/v1/payments/qr_codes')
+   const body=JSON.parse(opts.body)
+   assert.equal(body.payment_amount,104900)
+   return Response.json({...body,id:'qr_123456',status:'active',image_url:'https://rzp.io/i/mock'})
+  }
+  const preview=await ok(create,{...request,method:'testqr'})
+  assert.equal(preview.qr,'qr_123456')
+  assert.deepEqual([stock(),count()],before)
+  globalThis.fetch=mockOrder
   const order=await ok(create,request)
   assert.equal(order.order,'order_123456')
   const {createHmac}=await import('node:crypto')
