@@ -224,7 +224,7 @@ if(p==='/admin-out'&&r.method==='POST'){
 const reference=x=>String(x.name||'').trim().toUpperCase()==='CHANDU'
 const visible=async()=> (await catalogue()).filter(x=>!reference(x))
 const access58=p.startsWith('/api/')?await accessForSession():null
-if(p==='/api/login'&&access58)return page(adminPage58(access58,codOpen))
+if(p==='/api/login'&&access58)return page(passwordControls(adminPage58(access58,codOpen)))
 if(p==='/restock'){
  if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
  if(!await limit('restock:'+ip,24,3600000))return reply('Please try again later.',429)
@@ -634,7 +634,7 @@ await putPhoto(id,files[0],logo?{}:{name,price:String(+price),fabric,gallery:gal
 }catch{for(let v of gallery)await b.delete(v);if(!edit&&!logo)await db.batch([q('DELETE FROM inventory WHERE id=?',id),q('DELETE FROM product_details WHERE id=?',id)]);return bad('Photos could not be saved. Please retry.')}
 for(let v of extras(old))await b.delete(v)
 }return reply('')}
-if(p==='/admin'||p==='/admin/')return page(gate)
+if(p==='/admin'||p==='/admin/')return page(passwordControls(gate))
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
 return page(testCheckout(codOpen?store56:enquiryStore))
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
@@ -1471,6 +1471,7 @@ const staffScript=`function setupStaff(roles){
     else await refresh()
    }catch(error){out.textContent=error.message}finally{button.disabled=false}
   }
+  addReveal(form)
   return form
  }
  async function refresh(){
@@ -1561,4 +1562,41 @@ function testCheckout(html){
   return
  }
  if(!window.Razorpay)await`)
+}
+
+function passwordControls(html){
+ return html.replace('<script>',()=>`<style>
+ .secretField{position:relative;display:block;width:100%;min-width:0}
+ .secretField input{padding-right:52px!important;min-height:46px;box-sizing:border-box}
+ .secretField input::-ms-reveal{display:none}
+ body .secretField button.reveal{position:absolute!important;inset:50% 3px auto auto!important;transform:translateY(-50%)!important;display:grid!important;place-items:center;width:44px!important;height:44px!important;min-height:0!important;padding:0!important;margin:0!important;border:0!important;background:transparent!important;box-shadow:none!important;color:#711a38!important;cursor:pointer}
+ .reveal[aria-pressed=false] .slash{display:none}
+ </style><script>
+ function addReveal(root){
+  for(const field of root.querySelectorAll('input[type=password]')){
+   if(field.closest('.secretField'))continue
+   const wrap=document.createElement('span'),btn=document.createElement('button')
+   wrap.className='secretField'
+   field.before(wrap)
+   wrap.append(field,btn)
+   btn.type='button';btn.className='reveal'
+   btn.innerHTML='<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>'
+   function reveal(on){
+    field.type=on?'text':'password'
+    btn.setAttribute('aria-pressed',String(on))
+    btn.title=btn.ariaLabel=(on?'Hide ':'Show ')+(['rzSecret','senderKey'].includes(field.id)?'secret key':'password')
+   }
+   reveal(false)
+   btn.onclick=()=>reveal(field.type==='password')
+   const mask=()=>reveal(false)
+   field.form?.addEventListener('reset',mask)
+   field.form?.addEventListener('submit',mask)
+   field.closest('details')?.addEventListener('toggle',mask)
+  }
+ }
+ addReveal(document)
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)document.querySelectorAll('.reveal[aria-pressed=true]').forEach(b=>b.click())
+ })
+ </script><script>`)
 }
