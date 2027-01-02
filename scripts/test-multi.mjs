@@ -100,3 +100,33 @@ for(let i=2;i<jobs.length;i++){
 assert.equal(q('SELECT COUNT(*) n FROM gmail_jobs').first().n,0)
 assert.equal(q("SELECT COUNT(*) n FROM mail_log WHERE outcome='Accepted'").first().n,jobs.length)
 console.log(jobs.length,'mock Gmail acknowledgements, status sequence, recipient, tracking links, quota pause and retry passed')
+
+// Synthetic courier feed, isolated from the deployed store.
+const parcel=orders[6],id=parcel.id,awb='D98765432'
+for(const status of ['Packed','Shipped'])await ok('/api/update',{id,status,awb,phoneVerified:true},secret)
+const now=Date.now()
+q("UPDATE purchases SET data=json_set(data,'$.events.Shipped',?) WHERE id=?",new Date(now-600000).toISOString(),id).run()
+const feedKey=crypto.randomUUID()
+const push=(status,n,key=feedKey,number=awb)=>app.fetch(new Request('https://test.invalid/integrations/dtdc/events',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({awb:number,status,occurredAt:new Date(now-300000+n*1000).toISOString()})}),env)
+assert.equal((await push('DELIVERED',0)).status,404)
+env.DTDC_WEBHOOK_TOKEN=feedKey
+assert.equal((await push('DELIVERED',0,'bad')).status,403)
+assert.equal((await push('UNDELIVERED',0)).status,400)
+assert.equal((await push('DELIVERED',0,feedKey,'D12345678')).status,409)
+const stages=['PICKED_UP','IN_TRANSIT','DELAYED','OUT_FOR_DELIVERY','DELIVERY_ATTEMPTED','OUT_FOR_DELIVERY','DELIVERED']
+for(const [i,stage] of stages.entries()){
+ assert.equal((await push(stage,i)).status,200)
+ assert.equal((await (await push(stage,i)).json()).ignored,true)
+ const current=await ok('/store/track',{id})
+ const admin=(await ok('/api/dashboard',{},secret)).orders.find(o=>o.id===id)
+ assert.equal(current.status,admin.status)
+ assert.equal(current.status.toUpperCase().replaceAll(' ','_'),stage)
+ assert.equal(admin.mailState,'Queued')
+ assert.equal(current.canReturn,stage==='DELIVERED')
+}
+assert.equal((await (await push('IN_TRANSIT',50)).json()).ignored,true)
+assert.equal((await ok('/store/track',{id})).status,'Delivered')
+const queued=q('SELECT data FROM gmail_jobs WHERE oid=? ORDER BY rowid',id).all().results
+assert.equal(queued.length,stages.length+2)
+for(const job of queued)assert.equal(JSON.parse(job.data).to,parcel.email)
+console.log('Courier authentication, timestamps, repeated attempts, status sync, delivery, returns and email queue passed')
