@@ -86,7 +86,9 @@ return a.filter(x=>!x.id.startsWith("gallery-")).reverse().map(x=>({...x,...fiel
 if(p.startsWith('/delivery/'))return json({state:/^[0-9]{6}$/.test(p.slice(10))?serviceArea[p.slice(10)]||null:null})
 async function readCategories(privateList=false){let data=await db.prepare('SELECT * FROM categories'+(privateList?'':' WHERE visible=1')+' ORDER BY rowid DESC').all();return data.results.map(v=>({...v,members:JSON.parse(v.members)}))}
 if(p==='/categories')return json(await readCategories())
-const pay=false, codOpen=env.COD==='yes',codLimit=10000,policyVersion='cod-49-v1',deliveryFee=49
+const readCod=['/','/options','/policies','/api/login'].includes(p)||p.startsWith('/saree/')||p.startsWith('/store/')
+const codSetting=readCod?await db.prepare("SELECT value FROM shop_settings WHERE key='cod'").first():null
+const pay=false, codOpen=(codSetting?.value??env.COD)==='yes',codLimit=10000,policyVersion='cod-49-v1',deliveryFee=49
 
 if(p==='/options')return json({pay,cod:codOpen})
 async function remote(url,headers,body){
@@ -450,7 +452,7 @@ if(p==='/store/test-order'){
  return json({key:test.id,order:order.id,amount})
 }
 let id=Array.from(crypto.getRandomValues(new Uint8Array(10)),n=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n%32]).join(''),online=false
-if(online?!pay:env.COD!=='yes')return bad('Checkout is not enabled yet')
+if(online?!pay:!codOpen)return bad('Checkout is not enabled yet')
 let o={id,lines,total,code,name:d.name,email:d.email,phone:d.phone,address:d.address+', '+d.state,state:d.state,pin:d.pin,status:online?'Awaiting payment':'Confirmed',method:online?'Razorpay':'COD',date:new Date().toISOString(),awb:'',url:''}
 if(total>codLimit)return bad('Cash on delivery is limited to ₹'+codLimit.toLocaleString('en-IN')+' per order.')
 
@@ -556,6 +558,13 @@ if(p.startsWith('/store/'))return commerce().catch(()=>bad('Service unavailable.
 if(p.startsWith('/api/')){
 if(!access58)return reply('Session expired. Sign in again.',403)
 if(!permitted(access58))return reply('Access denied.',403)
+if(k==='cod'){
+ if(!access58.master||r.method!=='POST')return reply('Access denied.',403)
+ const d=await r.json().catch(()=>null)
+ if(typeof d?.enabled!=='boolean')return bad('Select on or off.')
+ await db.batch([q("INSERT OR REPLACE INTO shop_settings(key,value) VALUES('cod',?)",d.enabled?'yes':'no'),audit('COD '+(d.enabled?'enabled':'disabled'))])
+ return json({enabled:d.enabled})
+}
 if(k==='staff')return staffAccounts()
 if(r.method!=='GET')await audit((access58.master?'':access58.username+' ')+r.method+' '+k.split('/')[0].slice(0,32)).run()
 if(k==='restock-waiting'&&r.method==='GET'){
@@ -1134,7 +1143,7 @@ el('auth').onsubmit=async e=>{
  const r=await fetch('/api/login',{headers:{'X-Key':data.session}})
  if(!r.ok)throw Error()
  const markup=await r.text();el('auth').reset();document.open();window.access=data.session;document.write(markup);document.close()
- }catch{notice.textContent='Connection interrupted. Please try signing in again.'}finally{submit.disabled=toggle.disabled=el('again').disabled=false}
+ }catch{notice.textContent='Connection interrupted. Please try signing in again.'}finally{if(el('again'))submit.disabled=toggle.disabled=el('again').disabled=false}
 }
 
 </script>`
@@ -1412,7 +1421,19 @@ const manager57=manager56
 .replace('Use a verified domain and sending key.','Use a sending-only key for the verified domain. Replies go to panchamisarees.hyd@gmail.com. Keep Gmail connected for admin recovery and restock processing.')
 
 const staffRoles={orderPane:'Orders & customer details',collection:'Stock, edits, deletion & restock emails',product:'Add sarees',catPane:'Categories',couponForm:'Coupons'}
-function setupStaff(roles){
+const staffScript=`function setupStaff(roles){
+ const control=document.getElementById('codSwitch'),status=document.getElementById('codStatus')
+ control.onclick=async()=>{
+  const enabled=control.getAttribute('aria-checked')!=='true'
+  control.disabled=true
+  status.textContent='Saving…'
+  try{
+   const saved=await api('/api/cod',{enabled},key)
+   control.setAttribute('aria-checked',String(saved.enabled))
+   status.textContent=saved.enabled?'On · Customers can pay on delivery.':'Off · Customers can enquire on WhatsApp.'
+  }catch(e){status.textContent='Could not verify the change. Refresh and sign in again.'}
+  finally{control.disabled=false}
+ }
  const list=document.getElementById('staffList'),note=document.getElementById('staffNote')
  function card(user){
   const form=document.createElement('form')
@@ -1455,21 +1476,27 @@ function setupStaff(roles){
   }catch(error){note.textContent=error.message}
  }
  return refresh
-}
+}`
 function adminPage58(user,cod){
  let html=manager57
  if(!cod)html=html.replace('COD orders require a confirmation call before packing. ','').replace(' COD remains real.','')
- if(user.master)return html.replace('data-view=couponForm>Coupons</button></div>',`data-view=couponForm>Coupons</button><button data-view=staffPane>Staff access</button></div>
+ if(user.master)return html.replace('COD orders require a confirmation call before packing. ','').replace('<div id=orderPane>',`<div id=orderPane><div class="codBox"><div><strong>Cash on delivery</strong><div role=status id=codStatus>${cod?'On · Customers can pay on delivery.':'Off · Customers can enquire on WhatsApp.'}</div></div><button type=button role=switch aria-label="Cash on delivery" aria-checked="${cod}" id=codSwitch></button></div>`).replace('data-view=couponForm>Coupons</button></div>',`data-view=couponForm>Coupons</button><button data-view=staffPane>Staff access</button></div>
  <section id=staffPane hidden><h2>Staff access</h2><p><strong>Store owner · Master</strong> — Full access. Only you can manage staff accounts.</p>
  <p>Choose permissions, tick “Approved to sign in” and save. Staff use their username and password at /admin. Saving changes signs that user out.</p>
  <p id=staffNote role=status></p><div id=staffList></div></section>`)
  .replace('</style>',`@media(min-width:881px){#tabs{grid-template-columns:repeat(6,minmax(0,1fr))}}
+ .codBox{display:flex;align-items:center;justify-content:space-between;gap:16px;background:#fffaf6;border:1px solid #dfccc4;padding:16px;border-radius:16px;margin:16px 0}
+ #codStatus{font-size:14px;line-height:1.5;margin-top:4px}
+ #orderPane #codSwitch{display:block;flex:none;width:58px;height:34px;min-height:34px;padding:4px;border:none;background:#79686c;border-radius:22px}
+ #codSwitch:before{content:'';display:block;width:26px;height:26px;border-radius:50%;background:white;transition:transform .2s}
+ #orderPane #codSwitch[aria-checked=true]{background:#711a38}
+ #codSwitch[aria-checked=true]:before{transform:translateX(24px)}
  #staffPane{padding:16px 0;line-height:1.55}#staffList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;align-items:start}
  #staffList form{display:grid;gap:12px;min-width:0;padding:20px;background:#fffaf6;border:1px solid #dfccc4;border-radius:18px;overflow-wrap:anywhere}
  #staffList fieldset{border:1px solid #dfccc4;min-width:0;border-radius:10px}
  #staffList label{display:block}#staffList input{width:100%;margin:4px 0;font-size:16px}#staffList label:has(input[type=checkbox]){display:flex;gap:10px;align-items:center;min-height:42px}
  #staffList input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:#681d35}#staffList output{color:#96213b}</style>`)
- .replace('function switchPane(id){',()=> 'const refreshStaff=('+setupStaff.toString()+')('+JSON.stringify(staffRoles)+');function switchPane(id){if(id==="staffPane")refreshStaff();')
+ .replace('function switchPane(id){',()=> 'const refreshStaff=('+staffScript+')('+JSON.stringify(staffRoles)+');function switchPane(id){if(id==="staffPane")refreshStaff();')
  const allowed=user.rights
  for(const id of Object.keys(staffRoles))if(!allowed.includes(id))html=html.replace(new RegExp('<button data-view='+id+'>[^<]+</button>'),'')
  const hidden=['#mailSetup','#rzTest',...Object.keys(staffRoles).filter(id=>!allowed.includes(id)).map(id=>'#'+id)]

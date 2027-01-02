@@ -21,6 +21,7 @@ for(const [path,data] of [['staff'],['staff',account],['catalogue'],['update',{}
  assert.equal((await req('/api/'+path,session,data)).status,403,path)
 }
 assert.deepEqual(await (await req('/api/dashboard',session,{})).json(),{coupons:[],orders:[]})
+assert.equal((await req('/api/cod',session,{enabled:true})).status,403)
 await save({...account,approved:false})
 assert.equal((await req('/api/login',session)).status,403)
 assert.equal((await login()).status,403)
@@ -28,3 +29,13 @@ assert.equal((await req('/options')).status,200)
 assert.equal((await (await req('/options')).json()).cod,false)
 assert.ok((await (await req('/')).text()).includes('Enquire on WhatsApp'))
 console.log('Staff permissions, approval, revocation and COD-off checks passed')
+assert.ok(!html.includes('id=codSwitch'))
+
+for(const enabled of [true,false]){
+ assert.equal((await req('/api/cod','fixture',{enabled})).status,200)
+ assert.equal((await (await req('/options')).json()).cod,enabled)
+ assert.equal((await (await req('/')).text()).includes('Proceed to checkout'),enabled)
+ assert.ok((await (await req('/api/login')).text()).includes('aria-checked="'+enabled+'" id=codSwitch'))
+}
+console.log('Owner COD switch passed')
+
