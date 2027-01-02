@@ -318,11 +318,16 @@ Paid:['Payment received','Your payment is confirmed. We’ll let you know when y
 Packed:['Your order is packed','Your sarees are ready for the courier. We’ll send tracking details when they leave us.'],
 Shipped:['Your order is on its way','We’ve handed your parcel to the courier. Use the tracking link below to follow its journey.'],
 Delivered:['Your order has arrived','Your parcel has been marked delivered. Thank you for making Panchami part of your wardrobe.'],
+"Return requested":["Return requested","We received your return request and will review it."],
+"Return approved":["Return approved","We approved your return. We will contact you to arrange free pickup."],
+"Return declined":["Return declined","We could not approve your return. Please contact the store for details."],
+"Returned":["Returned","We received your return. We will contact you about your refund."],
+"Refunded":["Refunded","The store has sent your refund. Bank processing times may vary."],
 Cancelled:['Your order was cancelled','This order will not be shipped. No payment is due.']
 })[o.status]
 let placed=new Date(o.date).toLocaleDateString('en-IN',{day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'})
 let base=(o.deliveryFee||0)+o.lines.reduce((sum,l)=>sum+l.price*l.n,0)
-let due=o.method==='COD'&& !['Cancelled','Delivered'].includes(o.status)?'Due on delivery':'Order total'
+let due=o.method==='COD'&& !o.events?.Delivered&&!['Cancelled','Delivered'].includes(o.status)?'Due on delivery':'Order total'
 let method=o.method==='COD'?'Cash on delivery':'Razorpay'
 let rows=o.lines.map(l=>'<tr><td style="padding:16px 0;border-bottom:1px solid #eadcd5">'+safe(l.name)+'<br><span style="color:#785c61;font-size:13px">'+l.n+' × '+price(l.price)+'</span></td><td align="right" style="padding:16px 0;border-bottom:1px solid #eadcd5">'+price(l.n*l.price)+'</td></tr>').join('')
 let courier=o.awb?'Courier number: '+o.awb:''
@@ -419,7 +424,7 @@ if(!d.cart||typeof d.cart!=='object'||Array.isArray(d.cart)||Object.keys(d.cart)
 if(purchase){
  if(!codOpen||d.method!=='cod')return bad('This payment method is unavailable.')
  if(typeof d.checkoutId!=='string'||!/^[a-f0-9-]{36}$/.test(d.checkoutId)||d.accepted!=='yes')return bad('Refresh checkout and accept the store policies.')
- if(!await limit('checkout:'+ip,20,600000))return reply('Please wait before retrying checkout.',429)
+ if(!await limit('checkout:'+ip,120,600000))return reply('Please wait before retrying checkout.',429)
  receipt=d.checkoutId
  fingerprint=await digestMail(JSON.stringify([Object.entries(d.cart).sort(),d.total,d.code||'',d.email,d.phone,d.address,d.name,d.pin,d.state]))
  const previous=await replay()
@@ -533,7 +538,7 @@ if(p==='/api/stock'){if(!Number.isInteger(d.qty)||d.qty<0||d.qty>99999||!await b
 await q('INSERT OR REPLACE INTO inventory VALUES (?,?)',d.id,d.qty).run();return json({})}
 if(p==='/api/coupon'){if(!/^[A-Z0-9]{3,24}$/.test(d.code)||!Number.isInteger(d.pct)||d.pct<0||d.pct>90)return bad('Enter a code and 1–90 percent, or 0 to remove')
 await (d.pct?q('INSERT OR REPLACE INTO discounts VALUES (?,?)',d.code,d.pct):q('DELETE FROM discounts WHERE code=?',d.code)).run();return json({})}
-if(p==='/store/track'||p==='/store/verify'){
+if(p==='/store/track'||p==='/store/return'||p==='/store/verify'){
 let code=String(d.id||'').split('#track=').pop().replace(/[-# ]/g,'').toUpperCase()
 if(/^[A-Z2-9]{10}$/.test(code))d.id=code
 else if(/^[0-9A-F]{12}$/.test(code)){
@@ -546,10 +551,21 @@ let old=(await q('SELECT data FROM purchases WHERE id=?',d.id).first())?.data
 if(!old)return bad('Order not found')
 let o=JSON.parse(old)
 if(p==='/api/retry-mail'){if(o.status!==d.status||o.status==='Awaiting payment')return bad('Refresh orders first');let rec=await q('SELECT outcome FROM mail_log WHERE order_id=? AND stage=?',o.id,o.status).first();if(['Accepted','Queued'].includes(rec?.outcome))return bad('Email already accepted');return json({mail:await email(o)})}
+const deliveredAt=Date.parse(o.events?.Delivered)
+const canReturn=o.status==='Delivered'&&Number.isFinite(deliveredAt)&&now>=deliveredAt&&now<=deliveredAt+7*86400000
+if(p==='/store/return'){
+ if(!canReturn)return bad('Online returns are available within seven days of delivery. Contact the store for help.')
+ if(!await limit('returns:'+ip+':'+o.id,8,600000)||!await limit('returns:'+o.id,25,3600000))return reply('Too many attempts. Please try again later.',429)
+ if(typeof d.phone!=='string'||!/^\d{10}$/.test(d.phone)||d.phone!==String(o.phone))return bad('Enter the 10-digit phone number used at checkout.')
+ if(typeof d.reason!=='string'||d.reason.trim().length<3||d.reason.length>400)return bad('Please describe the reason in 3–400 characters.')
+ o.returnReason=d.reason.trim()
+ o.status='Return requested'
+ return saveOrder(o,old)
+}
 if(p==='/store/track'){
 let live=''
 if(o.awb&&env.SHIP_TOKEN)try{let t=await remote('https://apiv2.shiprocket.in/v1/external/courier/track/awbs',{Authorization:'Bearer '+env.SHIP_TOKEN},{awbs:[o.awb]});live=(t[o.awb]||t).tracking_data.shipment_track[0].current_status}catch{}
-return json({number:o.id.replaceAll('-','').slice(0,12).toUpperCase(),date:o.date,events:o.events||{},method:o.method,status:o.status,awb:o.awb,url:o.url,live,total:o.total})}
+return json({canReturn,number:o.id.replaceAll('-','').slice(0,12).toUpperCase(),date:o.date,events:o.events||{},method:o.method,status:o.status,awb:o.awb,url:o.url,live,total:o.total})}
 if(p==='/store/verify'&&o.status==='Awaiting payment'){
 let a=(await rz('orders/'+o.rz+'/payments')).items.find(x=>x.order_id===o.rz&&x.status==='captured'&&x.amount===Math.round(o.total*100)&&x.currency==='INR')
 if(!a)return bad('Payment not captured yet. Check again later.')
@@ -557,10 +573,15 @@ o.payment=a.id;o.status='Paid';return saveOrder(o,old)}
 if(p==='/api/update'){
 if(d.status==='Cancelled'&&o.method!=='COD')return bad('Review payment before cancelling.')
 if(o.method==='COD'&&d.status==='Packed'){if(d.phoneVerified!==true)return bad('Confirm by phone before packing.');o.phoneVerified=true}
-if(!( {Confirmed:['Packed','Cancelled'],Paid:['Packed'],Packed:['Shipped','Cancelled'],Shipped:['Delivered']}[o.status]||[]).includes(d.status))return bad('Invalid status')
+if(!( {Confirmed:['Packed','Cancelled'],Paid:['Packed'],Packed:['Shipped','Cancelled'],Shipped:['Delivered'],'Return requested':['Return approved','Return declined'],'Return approved':['Returned'],'Returned':['Refunded']}[o.status]||[]).includes(d.status))return bad('Invalid status')
 if(d.status==='Shipped'){if(!/^[a-zA-Z0-9-]{3,50}$/.test(d.awb)||!/^https:\/\/[^\s]+$/.test(d.url))return bad('Enter courier tracking number and HTTPS link');o.url=d.url;o.awb=d.awb}
+if(d.status==='Returned'){
+ if(typeof d.restock!=='boolean')return bad('Confirm whether the items can be restocked.')
+ o.restocked=d.restock
+}
+if(d.status==='Refunded'&&d.refundConfirmed!==true)return bad('Confirm that the refund has been sent.')
 o.status=d.status
-return saveOrder(o,old,o.status==='Cancelled'?[q('UPDATE inventory SET qty=qty+(SELECT sum(json_extract(value,\'$.n\')) FROM json_each(?) WHERE json_extract(value,\'$.id\')=inventory.id) WHERE changes()=1 AND id IN (SELECT json_extract(value,\'$.id\') FROM json_each(?))',JSON.stringify(o.lines),JSON.stringify(o.lines))]:[])}
+return saveOrder(o,old,o.status==='Cancelled'||(o.status==='Returned'&&o.restocked)?[q('UPDATE inventory SET qty=qty+(SELECT sum(json_extract(value,\'$.n\')) FROM json_each(?) WHERE json_extract(value,\'$.id\')=inventory.id) WHERE changes()=1 AND id IN (SELECT json_extract(value,\'$.id\') FROM json_each(?))',JSON.stringify(o.lines),JSON.stringify(o.lines))]:[])}
 return bad('Refresh order status')}
 if(p.startsWith('/store/'))return commerce().catch(()=>bad('Service unavailable. Check your order before retrying.'))
 if(p.startsWith('/api/')){
@@ -727,7 +748,7 @@ dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
 <div class=row><button class=trackTop onclick="openTrack()">Track order</button><button aria-label=Search onclick="search.hidden=false;search.focus();location.hash='collection'"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg></button><button aria-label=Wishlist onclick="saved=!saved;search.value=filt.value='';render();location.hash='collection'"><svg viewBox="0 0 24 24"><path d="M12 21L3 12C-3 4 7 0 12 6C17 0 27 4 21 12Z"/></svg></button><span id=count hidden></span><button aria-label="Shopping bag" onclick="showBag()"><svg viewBox="0 0 24 24"><path d="M4 7H20L21 22H3Z M8 10V6A4 4 0 0116 6V10"/></svg> <span id=units>0</span></button></div></header>
 <div id=hero><div id=copy><b>THE FESTIVE EDIT</b><h1>Six yards of<br><i>timeless grace</i></h1><a class=cta href="#collection">Explore Collection　 →</a></div><div id=controls><span id=counter></span><button aria-label="Previous slide" onclick="slide(-1)">←</button><button aria-label="Next slide" onclick="slide(1)">→</button></div></div><div hidden id=toast role=status></div>
 <section hidden id=panel><div class="row topbar"><h2>Store dashboard</h2><a href="/" target=_blank>View shop ↗</a><button onclick="signOut()">Sign out</button></div><form id=login><input required type=password placeholder="Admin password" id=pw><button class=cta>Sign in</button></form>
-<dialog id=editDetails aria-labelledby=editHeading><button class=close aria-label="Close" onclick="editDetails.close()">×</button><h3 id=editHeading>Edit saree</h3><form id=detailsForm><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><button class=cta>Save changes</button><div role=status id=detailsMsg></div></form></dialog><dialog id=editGallery><button class=close onclick="editGallery.close()">×</button><h3 id=editName></h3><p id=editStatus></p><form id=photoEdit><fieldset id=editFields style="border:0;padding:0;min-width:0"><label>Add photos · up to 8<input type=file multiple accept="image/jpeg,image/png,image/webp" id=editPhotos></label><div class=previews id=editPreview></div><button class=cta>Save photos</button></fieldset></form></dialog><div hidden id=manage><div class=tabs id=tabs><button data-view=orderPane>Orders</button><button data-view=collection>Stock</button><button data-view=product>Add saree</button><button data-view=couponForm>Coupons</button></div><div id=orderPane><details id=mailSetup><summary>Order emails <span id=senderFlag></span></summary><h3>Gmail · panchamisarees.hyd@gmail.com</h3><p id=gmailState></p><button class=cta id=pairMail>Set up Gmail</button> <button id=stopMail hidden>Disconnect Gmail</button><div id=pairPanel hidden><p>Use a new private Apps Script project signed in as panchamisarees.hyd@gmail.com. Replace the editor contents with this code, save and run <strong>setupPanchami</strong>. Approve the Google permissions, then refresh orders. The code expires in 30 minutes. Keep it private.</p><textarea readonly id=scriptText rows=5 style="width:100%" aria-label="Private setup script"></textarea><button class=cta id=copyScript>Copy script</button> <a href="https://script.google.com/home/projects/create" target="_blank" rel=noopener>Open Apps Script ↗</a></div><details id=resendPanel><summary>Alternative · Resend</summary><p>Use a verified domain and sending key.</p><form id=senderForm autocomplete=off><label>From email<input type=email id=senderEmail required placeholder="orders@yourdomain.com"></label><label>Resend API key<input type=password id=senderKey required autocomplete=new-password placeholder="re_…"></label><button class=cta>Save email settings</button><button id=disconnectMail type=button hidden>Disconnect sender</button><div id=mailFeedback role=status></div></form></details></details><div class=row><h3 id=metrics></h3><button onclick="dashboard()">Refresh ↻</button></div><div class=filters><input id=findOrder type=search placeholder="Order number, customer or phone"><select id=stage><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option><option>Paid</option><option>Awaiting payment</option></select></div><div id=ordersBox></div><p id=empty>Loading orders…</p></div><form id=couponForm><h3>Coupons</h3><div id=codes></div><input id=couponName placeholder="Code, e.g. FESTIVE" required><input id=percent type=number min=0 max=90 placeholder="Percent off · 0 removes code" required><button class=cta>Save coupon</button></form><form id=product><h3>Add a saree</h3><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><label>Saree photos · first image is the cover<input type=file multiple accept="image/jpeg,image/png,image/webp" id=newPhotos></label><div>Up to 8 photos · 10 MB each · 30 MB total</div><div class=previews id=newPreview></div><label>Available pieces <input required name=qty type=number value=1 min=0 max=99999></label><button class=cta>Publish saree</button></form></div></section>
+<dialog id=editDetails aria-labelledby=editHeading><button class=close aria-label="Close" onclick="editDetails.close()">×</button><h3 id=editHeading>Edit saree</h3><form id=detailsForm><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><button class=cta>Save changes</button><div role=status id=detailsMsg></div></form></dialog><dialog id=editGallery><button class=close onclick="editGallery.close()">×</button><h3 id=editName></h3><p id=editStatus></p><form id=photoEdit><fieldset id=editFields style="border:0;padding:0;min-width:0"><label>Add photos · up to 8<input type=file multiple accept="image/jpeg,image/png,image/webp" id=editPhotos></label><div class=previews id=editPreview></div><button class=cta>Save photos</button></fieldset></form></dialog><div hidden id=manage><div class=tabs id=tabs><button data-view=orderPane>Orders</button><button data-view=collection>Stock</button><button data-view=product>Add saree</button><button data-view=couponForm>Coupons</button></div><div id=orderPane><details id=mailSetup><summary>Order emails <span id=senderFlag></span></summary><h3>Gmail · panchamisarees.hyd@gmail.com</h3><p id=gmailState></p><button class=cta id=pairMail>Set up Gmail</button> <button id=stopMail hidden>Disconnect Gmail</button><div id=pairPanel hidden><p>Use a new private Apps Script project signed in as panchamisarees.hyd@gmail.com. Replace the editor contents with this code, save and run <strong>setupPanchami</strong>. Approve the Google permissions, then refresh orders. The code expires in 30 minutes. Keep it private.</p><textarea readonly id=scriptText rows=5 style="width:100%" aria-label="Private setup script"></textarea><button class=cta id=copyScript>Copy script</button> <a href="https://script.google.com/home/projects/create" target="_blank" rel=noopener>Open Apps Script ↗</a></div><details id=resendPanel><summary>Alternative · Resend</summary><p>Use a verified domain and sending key.</p><form id=senderForm autocomplete=off><label>From email<input type=email id=senderEmail required placeholder="orders@yourdomain.com"></label><label>Resend API key<input type=password id=senderKey required autocomplete=new-password placeholder="re_…"></label><button class=cta>Save email settings</button><button id=disconnectMail type=button hidden>Disconnect sender</button><div id=mailFeedback role=status></div></form></details></details><div class=row><h3 id=metrics></h3><button onclick="dashboard()">Refresh ↻</button></div><div class=filters><input id=findOrder type=search placeholder="Order number, customer or phone"><select id=stage><option value="">All statuses</option><option>Confirmed</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Return requested</option><option>Return approved</option><option>Return declined</option><option>Returned</option><option>Refunded</option><option>Cancelled</option><option>Paid</option><option>Awaiting payment</option></select></div><div id=ordersBox></div><p id=empty>Loading orders…</p></div><form id=couponForm><h3>Coupons</h3><div id=codes></div><input id=couponName placeholder="Code, e.g. FESTIVE" required><input id=percent type=number min=0 max=90 placeholder="Percent off · 0 removes code" required><button class=cta>Save coupon</button></form><form id=product><h3>Add a saree</h3><label>Saree name<input name=name required maxlength=80></label><label>Price (₹)<input name=price required type=number min=1 max=10000000></label><label>Fabric<input name=fabric required maxlength=40 placeholder="e.g. Gadwal silk"></label><label>Description<textarea name=description rows=4 maxlength=2000></textarea></label><label>Saree length<input name=sareeLength maxlength=100 placeholder="e.g. 5.5 metres"></label><label>Blouse details<textarea name=blouse rows=2 maxlength=600 placeholder="Include fabric, length and whether stitched"></textarea></label><label>Wash care instructions<textarea name=washCare rows=2 maxlength=600></textarea></label><label>Saree photos · first image is the cover<input type=file multiple accept="image/jpeg,image/png,image/webp" id=newPhotos></label><div>Up to 8 photos · 10 MB each · 30 MB total</div><div class=previews id=newPreview></div><label>Available pieces <input required name=qty type=number value=1 min=0 max=99999></label><button class=cta>Publish saree</button></form></div></section>
 <main id=collection><input hidden placeholder="Search sarees" id=search oninput="render()"><div class=row><h2 id=heading>Our Collection</h2><select aria-label="Filter by fabric" onchange="render()" id=filt></select></div><div id=grid></div></main>
 <footer class=row><a href="/" class="mark telugu"><img src="/img/Telugu" alt="పంచమి చీరలు"></a> <a href="#">Back to top ↑</a></footer><dialog id=detail aria-labelledby=titleText>
 <div class=pdnav><button id=backShop>← Collection</button><a href="/" class=word>PANCHAMI</a><button id=shareLook>Copy link ↗</button></div>
@@ -759,6 +780,14 @@ dialog{width:540px;border-radius:16px}dialog[open]{animation:enter .32s}
 <div id=trackHint>Enter your order number to see your progress.</div>
 <ol id=journeySteps></ol>
 <div id=lastChecked role=status></div>
+<details id="returnPanel" hidden style="margin:14px 0;padding:14px;background:#fffaf6;border-radius:14px">
+<summary style="display:block;cursor:pointer;font-weight:bold;color:#711a38">Request a return ↓</summary>
+<form id="returnForm" novalidate style="display:grid;gap:12px;padding:12px 0;min-width:0">
+<p>Return the entire order within seven days of delivery. For individual items or exchanges, email panchamisarees.hyd@gmail.com.</p>
+<label>Checkout phone number<input name="phone" type="tel" inputmode="numeric" maxlength="10" style="width:100%;font-size:16px"></label>
+<label>Reason for return<textarea name="reason" maxlength="400" rows="3" style="display:block;width:100%;min-width:0;padding:10px;font:inherit;resize:vertical"></textarea></label>
+<button type="submit" class="cta">Submit return request</button><div role="status"></div>
+</form></details>
 </div></div></dialog><script>
 let admin=true,key=window.access,saved=false,items=[],likes=JSON.parse(localStorage.likes||'[]')
 hero.hidden=admin;panel.hidden=!admin;login.hidden=true;manage.hidden=false;delete window.access
@@ -896,12 +925,18 @@ const stepInfo={
 'Paid':['Payment received','Your order is confirmed.','M5 12l5 5L20 6'],
 'Packed':['Packed','Your sarees are packed and ready for pickup.','M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4M12 11v10M7 5l9 4'],
 'Shipped':['Shipped','Your parcel has been handed to the courier.','M2 17V5h12v12H8M14 9h5l3 5v3h-2M14 17h2M8 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0'],
+"Return requested":["Return requested","We received your return request and will review it.","M20 12H4m7-7-7 7 7 7"],
+"Return approved":["Return approved","We approved your return. We will contact you to arrange free pickup.","M20 12H4m7-7-7 7 7 7"],
+"Return declined":["Return declined","We could not approve your return. Please contact the store for details.","M20 12H4m7-7-7 7 7 7"],
+"Returned":["Returned","We received your return. We will contact you about your refund.","M20 12H4m7-7-7 7 7 7"],
+"Refunded":["Refunded","The store has sent your refund. Bank processing times may vary.","M20 12H4m7-7-7 7 7 7"],
 'Delivered':['Delivered','Your order has been delivered.','M3 11l9-8 9 8M5 10v11h14V10M9 14l2 2 4-4'],
 'Cancelled':['Order cancelled','This order will not be shipped.','M6 6l12 12M6 18L18 6'],
 'Awaiting payment':['Awaiting payment','We’re waiting for payment confirmation.','M3 5h18v14H3zM3 10h18M6 15h4']}
 function drawJourney(o){
 let first=o.status==='Paid'||o.events?.Paid?'Paid':'Confirmed'
 let flow=o.status==='Cancelled'?['Confirmed','Cancelled']:o.status==='Awaiting payment'?['Awaiting payment','Confirmed','Packed','Shipped','Delivered']:[first,'Packed','Shipped','Delivered']
+for(const stage of ['Return requested','Return approved','Return declined','Returned','Refunded'])if(o.events?.[stage])flow.push(stage)
 let index=flow.indexOf(o.status)
 journeySteps.replaceChildren()
 flow.forEach((step,i)=>{
@@ -916,7 +951,22 @@ if(date)stamp.textContent=new Date(date).toLocaleString('en-IN',{day:'numeric',m
 if(i===index)li.querySelector('p').textContent=note
 journeySteps.append(li)})
 lastStatus=o.status}
+const returnBox=document.getElementById('returnPanel'),returnFormEl=document.getElementById('returnForm')
+returnFormEl.onsubmit=async e=>{
+ e.preventDefault()
+ const id=activeCode,btn=returnFormEl.querySelector('button'),note=returnFormEl.querySelector('[role=status]')
+ if(!id||id!==lookup.value.trim()){note.textContent='Track the order again before requesting a return.';return}
+ btn.disabled=true;note.textContent='Submitting…'
+ try{
+  await api('/store/return',{id,...Object.fromEntries(new FormData(returnFormEl))})
+  if(id!==activeCode)return
+  note.textContent='Return requested.'
+  returnFormEl.reset()
+  await statusCheck()
+ }catch(err){if(id===activeCode)note.textContent=err.message}finally{btn.disabled=false}
+}
 function clearTracker(){
+returnBox.open=false;returnBox.hidden=true;returnFormEl.reset();returnFormEl.querySelector('[role=status]').textContent=''
 clearTimeout(trackTimer);requestIndex++;activeCode=lastStatus=previousData='';polling=false
 orderMini.hidden=refreshStatus.hidden=true;trackHint.hidden=false;journeySteps.replaceChildren()
 trackAlert.textContent=lastChecked.textContent='';copyNum.textContent='Copy'}
@@ -946,14 +996,14 @@ try{
 if(verify)await api('/store/verify',{id})
 let o=await api('/store/track',{id})
 if(token!==requestIndex||!trackDialog.open)return
-lookup.value=activeCode=o.number
+returnBox.hidden=!o.canReturn;lookup.value=activeCode=o.number
 orderMini.hidden=refreshStatus.hidden=false;trackHint.hidden=true
 trackAlert.textContent=''
 trackRef.textContent=o.number;trackTotal.textContent=money(o.total)
 courierPanel.hidden=!o.awb;waybill.textContent=o.awb||'';carrierStatus.textContent=o.live||''
 courierLink.hidden=!o.url;if(o.url)courierLink.href=o.url
 checkPayment.hidden=o.status!=='Awaiting payment'
-polling=!['Delivered','Cancelled'].includes(o.status)
+polling=!['Delivered','Cancelled','Return declined','Refunded'].includes(o.status)
 let next=JSON.stringify([o.number,o.status,o.events])
 if(next!==previousData){drawJourney(o);previousData=next}
 lastChecked.textContent=polling?'Updates automatically every 10 seconds':stepInfo[o.status][0]
@@ -997,10 +1047,25 @@ box.dataset.stage=o.status
 box.innerHTML='<summary><strong>#'+shortCode(o.id)+'</strong><span>'+esc(o.name)+'<small>'+esc(o.date.slice(0,10))+'</small></span><span>'+money(o.total)+'</span><em>'+esc(o.status)+'</em><span>⌄</span></summary><p>'+esc([o.method,o.payment,o.email,o.phone,o.address,o.pin,o.code,o.awb,o.deliveryFee?'Delivery '+money(o.deliveryFee):''].filter(Boolean).join(' · '))+'</p><p>'+o.lines.map(l=>esc(l.name)+' × '+l.n).join(', ')+'</p>'
 let mailLabel=document.createElement('p');mailLabel.textContent='Email for this status · '+o.mailState;box.append(mailLabel);if(sender&&!['Accepted','Queued'].includes(o.mailState)&&o.status!=='Awaiting payment'){let retry=document.createElement('button');retry.className='buy';retry.textContent='Send current status email';retry.onclick=()=>confirm('Send the current status to the checkout email?')&&act('/api/retry-mail',{id:o.id,status:o.status});box.append(retry)}
 let copyOrder=document.createElement('button');copyOrder.className='buy';copyOrder.textContent='Copy tracking link';copyOrder.onclick=async()=>{let url=location.origin+'/#track='+shortCode(o.id);try{await navigator.clipboard.writeText(url);copyOrder.textContent='Link copied ✓'}catch{prompt('Tracking link',url)}};box.append(copyOrder)
-for(let status of ({Confirmed:['Packed','Cancelled'],Paid:['Packed'],Packed:o.method==='COD'?['Shipped','Cancelled']:['Shipped'],Shipped:['Delivered'],'Awaiting payment':['Check payment']}[o.status]||[])){
+let restoreBox
+if(o.status==='Return approved'){
+ const label=document.createElement('label')
+ restoreBox=document.createElement('input');restoreBox.type='checkbox';restoreBox.style.width='20px'
+ label.append(restoreBox,' Restock all pieces when marking this order returned (only if suitable for resale)')
+ box.append(label)
+}
+if(o.returnReason){
+ const reason=document.createElement('p')
+ reason.textContent='Return reason: '+o.returnReason+(typeof o.restocked==='boolean'?(o.restocked?' · Stock restored':' · Stock unchanged'):'')
+ box.append(reason)
+}
+for(let status of ({Confirmed:['Packed','Cancelled'],Paid:['Packed'],Packed:o.method==='COD'?['Shipped','Cancelled']:['Shipped'],Shipped:['Delivered'],'Return requested':['Return approved','Return declined'],'Return approved':['Returned'],'Returned':['Refunded'],'Awaiting payment':['Check payment']}[o.status]||[])){
 let t=document.createElement('button');t.className='cta';t.textContent=status;t.onclick=()=>{if(status==='Check payment')return act('/store/verify',{id:o.id})
-if(!confirm(status==='Packed'&&o.method==='COD'?'Have you confirmed the order and delivery address by phone? Mark as packed only after confirmation.':'Mark as '+status+'?'))return
-let d={id:o.id,status,phoneVerified:status==='Packed'};if(status==='Shipped'){d.awb=prompt('Courier AWB');d.url=prompt('HTTPS tracking link')}
+if(!confirm(status==='Refunded'?'Have you already sent the refund outside the store? This only records the refund and emails the customer.':status==='Returned'?'Have you received and inspected the returned sarees?':status==='Packed'&&o.method==='COD'?'Have you confirmed the order and delivery address by phone? Mark as packed only after confirmation.':'Mark as '+status+'?'))return
+let d={id:o.id,status,phoneVerified:status==='Packed'};
+if(status==='Refunded')d.refundConfirmed=true
+if(status==='Returned')d.restock=restoreBox.checked
+if(status==='Shipped'){d.awb=prompt('Courier AWB');d.url=prompt('HTTPS tracking link')}
 act('/api/update',d)};box.append(t)}
 ordersBox.append(box)}findRows()}
 couponForm.onsubmit=e=>{e.preventDefault();act('/api/coupon',{code:couponName.value.trim().toUpperCase(),pct:+percent.value})}
@@ -1185,7 +1250,7 @@ const policyPage=`<!doctype html><html lang="en"><meta charset="utf-8"><meta nam
 <section><h2>Delivery & payment</h2><p>Delivery costs ₹49 per order to eligible PIN codes in Telangana and Andhra Pradesh. Pay the courier on delivery. The checkout total includes the delivery fee and applicable taxes. Coupon discounts apply to merchandise only. The cash on delivery limit is ₹10,000 per order including delivery. We never ask for a payment PIN or OTP.</p>
 <p>We call to confirm your order and aim to ship it within 2–3 business days of confirmation. Delivery usually takes 3–7 business days after dispatch. Address verification issues or unavailable items may delay shipment.</p></section>
 <section><h2>Cancellations</h2><p>Email us before dispatch to cancel free of charge. Include your order number and the phone number used at checkout. After dispatch, contact us for return arrangements.</p>
-<h2>Returns & exchanges</h2><p>Contact us within 7 days of delivery for a return or exchange. Please keep change-of-mind returns unused, unwashed and unaltered with tags attached. We arrange free return pickup. Exchanges depend on availability. If a product is incorrect, defective, damaged, late or different from its description, let us know promptly. Photos help us resolve issues. These terms do not limit your statutory rights.</p>
+<h2>Returns & exchanges</h2><p>To return your entire order, open Track Order within 7 days of delivery and select Request a return. For an exchange or a partial return, contact us within the same period. Please keep change-of-mind returns unused, unwashed and unaltered with tags attached. We arrange free return pickup. Exchanges depend on availability. If a product is incorrect, defective, damaged, late or different from its description, let us know promptly. Photos help us resolve issues. These terms do not limit your statutory rights.</p>
 <h2>Refunds</h2><p>For approved COD returns, we initiate a refund to an agreed bank account or UPI ID within 5–7 business days after inspection. Bank processing times vary. No refund is needed for unpaid cancellations.</p></section>
 <section><h2>Privacy</h2><p>We use your name, address, contact details and order history to verify, fulfil and track orders, prevent duplicates and handle support. We share necessary information with our hosting, email and delivery providers. Your browser saves shopping preferences, bag and order references. Clear site data on shared devices after use.</p><p>We retain records for fulfilment, support and applicable recordkeeping obligations. Contact us for access, corrections, deletion requests or privacy concerns. External WhatsApp and social links follow those services’ policies.</p></section>
 <section><h2>Seller & complaints</h2><p>Panchami Sarees · Hyderabad, Telangana, India</p><p>Email <a href="mailto:panchamisarees.hyd@gmail.com">panchamisarees.hyd@gmail.com</a> with the subject “Grievance” and your order number. We aim to acknowledge complaints within 48 hours and resolve them within one month.</p></section></html>`
@@ -1487,7 +1552,7 @@ const staffScript=`function setupStaff(roles){
  return refresh
 }`
 function adminPage58(user,cod){
- let html=manager57
+ let html=manager57.replace('<details id="rzTest">','<details id="rzTest" hidden style="display:none!important">')
  if(!cod)html=html.replace('COD orders require a confirmation call before packing. ','').replace(' COD remains real.','')
  if(user.master)return html.replace('COD orders require a confirmation call before packing. ','').replace('<div id=orderPane>',`<div id=orderPane><div class="codBox"><div><strong>Cash on delivery</strong><div role=status id=codStatus>${cod?'On · Customers can pay on delivery.':'Off · Customers can enquire on WhatsApp.'}</div></div><button type=button role=switch aria-label="Cash on delivery" aria-checked="${cod}" id=codSwitch></button></div>`).replace('data-view=couponForm>Coupons</button></div>',`data-view=couponForm>Coupons</button><button data-view=staffPane>Staff access</button></div>
  <section id=staffPane hidden><h2>Staff access</h2><p><strong>Store owner · Master</strong> — Full access. Only you can manage staff accounts.</p>
