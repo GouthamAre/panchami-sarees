@@ -9,7 +9,7 @@ In Orders, the owner can switch cash on delivery on or off. Turning it off sends
 ## Fulfilling an order
 
 1. Open Orders and check the customer, sarees, quantities and total. Phone the customer to confirm before marking Packed.
-2. Mark Shipped with the courier reference and HTTPS tracking link. Mark Delivered when the courier confirms delivery. This starts the seven-day online return period.
+2. After handing the parcel to DTDC, select Shipped, enter the consignment number from the receipt and select Mark shipped. The store generates the official DTDC tracking link and queues the shipping email. Check DTDC for delivery updates. Mark Delivered when the courier confirms delivery. This starts the seven-day online return period.
 3. Cancel an unpaid COD order before shipment if necessary. This restores reserved stock automatically. Check email status and retry failed notifications where available.
 
 ## Returns
