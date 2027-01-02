@@ -58,3 +58,38 @@ for(const [i,{id,phone}] of orders.slice(0,4).entries()){
  assert.equal(q("SELECT COUNT(*) n FROM gmail_jobs WHERE oid=? AND stage='Refunded'",id).first().n,1)
 }
 console.log('Return eligibility, phone checks, duplicate requests, restocking, rejection, refund and notification queue passed')
+
+// Exercise the Gmail bridge without sending a message to an external service.
+q('UPDATE gmail_link SET active=?',digest).run()
+const bridge=async body=>(await app.fetch(new Request('https://test.invalid/gmail-queue',{method:'POST',headers:{'Content-Type':'application/json','X-Mail-Key':secret},body:JSON.stringify(body)}),env)).json()
+const next=()=>bridge({action:'next',quota:100})
+const done=(job,ok)=>bridge({action:'done',id:job.id,lease:job.lease,ok})
+const jobs=q('SELECT oid,stage,data FROM gmail_jobs ORDER BY rowid').all().results
+for(const order of orders){
+ const timeline=JSON.parse(q('SELECT data FROM purchases WHERE id=?',order.id).first().data)
+ const stages=jobs.filter(j=>j.oid===order.id)
+ assert.deepEqual(stages.map(j=>j.stage),['Confirmed',...Object.keys(timeline.events||{})])
+ for(const j of stages){
+  const message=JSON.parse(j.data)
+  assert.equal(message.to,order.email)
+  assert(message.html.includes('#track='+order.id))
+ }
+}
+assert.deepEqual(await bridge({action:'next',quota:0}),{})
+const first=await next()
+assert.equal((await done(first,false)).retry,true)
+const second=await next()
+assert.notEqual(second.to,first.to)
+await done(second,true)
+q('UPDATE gmail_jobs SET until_ms=0 WHERE id=?',first.id).run()
+const retry=await next()
+assert.equal(retry.id,first.id)
+await done(retry,true)
+for(let i=2;i<jobs.length;i++){
+ const job=await next()
+ assert.ok(job.id)
+ await done(job,true)
+}
+assert.equal(q('SELECT COUNT(*) n FROM gmail_jobs').first().n,0)
+assert.equal(q("SELECT COUNT(*) n FROM mail_log WHERE outcome='Accepted'").first().n,jobs.length)
+console.log(jobs.length,'mock Gmail acknowledgements, status sequence, recipient, tracking links, quota pause and retry passed')
