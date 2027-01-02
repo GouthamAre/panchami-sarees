@@ -109,6 +109,44 @@ const token=r.headers.get('X-Key')||''
 async function authorized(){
  return !!token&&!!await q('SELECT 1 FROM shop_sessions WHERE token=? AND expires>?',await digestMail(token),now).first()
 }
+async function accessForSession(){
+ if(!token.startsWith('staff-'))return await authorized()?{master:true}:null
+ const row=await q('SELECT a.username,a.rights FROM staff_sessions s JOIN staff_accounts a ON a.username=s.username WHERE s.token=? AND s.expires>? AND a.approved=1',await digestMail(token),now).first()
+ return row?{username:row.username,rights:JSON.parse(row.rights)}:null
+}
+async function staffAccounts(){
+ if(r.method==='GET')return json((await db.prepare('SELECT username,rights,approved FROM staff_accounts ORDER BY username').all()).results.map(x=>({...x,rights:JSON.parse(x.rights)})))
+ if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
+ const d=await r.json().catch(()=>null)
+ if(!d||typeof d.username!=='string'||typeof d.approved!=='boolean'||typeof d.create!=='boolean'||!Array.isArray(d.rights)||!d.rights.every(x=>Object.hasOwn(staffRoles,x)))return bad('Check the staff details.')
+ const name=d.username.trim().toLowerCase()
+ if(!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(name)||['admin','owner','master'].includes(name))return bad('Choose a unique username of 3–32 letters, numbers, dots, hyphens or underscores. Start with a letter or number.')
+ if(d.approved&&!d.rights.length)return bad('Select at least one permission before approving access.')
+ const old=await q('SELECT password FROM staff_accounts WHERE username=?',name).first()
+ if(d.create&&old)return bad('This username already exists.')
+ if(!d.create&&!old)return bad('Unknown account.')
+ let hash=old?.password
+ if(d.create||d.password){
+  if(typeof d.password!=='string'||d.password.length<12||d.password.length>128)return bad('Use a password of 12–128 characters.')
+  const salt=crypto.randomUUID()
+  hash=salt+':'+await passwordHash(d.password,salt)
+ }
+ const rights=JSON.stringify([...new Set(d.rights)])
+ await db.batch([d.create?q('INSERT INTO staff_accounts(username,password,rights,approved) VALUES(?,?,?,?)',name,hash,rights,+d.approved):
+ q('UPDATE staff_accounts SET password=?,rights=?,approved=? WHERE username=? AND password=?',hash,rights,+d.approved,name,old.password),
+ q('DELETE FROM staff_sessions WHERE username=?',name),audit('Staff '+name+(d.approved?' approved ':' disabled ')+rights)])
+ return json({ok:true})
+}
+function permitted(user){
+ if(user.master)return true
+ const has=id=>user.rights.includes(id)
+ if(r.method==='GET')return (k==='catalogue'&&(has('collection')||has('catPane')))||(k==='categories'&&has('catPane'))||(['restock-stats','restock-waiting'].includes(k)&&has('collection'))
+ if(r.method==='DELETE')return has('collection')&&/^[0-9]+-[a-f0-9-]+$/.test(k)
+ if(r.method!=='POST')return false
+ return (k==='dashboard'&&(has('orderPane')||has('couponForm')))||(['update','retry-mail'].includes(k)&&has('orderPane'))||
+ (k==='coupon'&&has('couponForm'))||(k==='new'&&has('product'))||(k==='categories'&&has('catPane'))||
+ (has('collection')&&(['details','stock'].includes(k)||/^photos\/[0-9]+-[a-f0-9-]+$/.test(k)))
+}
 async function passwordHash(password,salt){
  const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits'])
  const bytes=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:100000},key,256)
@@ -122,6 +160,16 @@ async function signIn(){
  const denied=()=>reply(reset?'Invalid or expired reset code.':'Incorrect password.',403)
  const validPassword=typeof d.password==='string'&&d.password.length>=12&&d.password.length<=128
  if(!reset){
+  const username=String(d.username||'').trim().toLowerCase()
+  if(username&&username!=='admin'){
+   if(!validPassword||username.length>32)return denied()
+   const user=await q('SELECT password FROM staff_accounts WHERE username=? AND approved=1',username).first()
+   const [salt,hash]=(user?.password||'invalid:').split(':')
+   if(await passwordHash(d.password,salt)!==hash)return denied()
+   const session='staff-'+crypto.randomUUID()+crypto.randomUUID()
+   await db.batch([q('DELETE FROM staff_sessions WHERE expires<=?',now),q('INSERT INTO staff_sessions SELECT ?,username,? FROM staff_accounts WHERE username=? AND password=? AND approved=1',await digestMail(session),now+28800000,username,user.password)])
+   return json({session})
+  }
   if(!record)return reply('No password has been set. Choose Forgot password? to set one using store Gmail.',403)
   if(!validPassword||d.challenge||d.code)return denied()
   const [salt,hash]=record.value.split(':')
@@ -168,12 +216,13 @@ if(p==='/admin-reset-status'&&r.method==='POST'){
 }
 if(p==='/admin-auth')return signIn().catch(()=>bad('Sign-in unavailable. Please try again.'))
 if(p==='/admin-out'&&r.method==='POST'){
- await q('DELETE FROM shop_sessions WHERE token=?',await digestMail(token)).run()
+ await q(token.startsWith('staff-')?'DELETE FROM staff_sessions WHERE token=?':'DELETE FROM shop_sessions WHERE token=?',await digestMail(token)).run()
  return json({})
 }
 const reference=x=>String(x.name||'').trim().toUpperCase()==='CHANDU'
 const visible=async()=> (await catalogue()).filter(x=>!reference(x))
-if(p==='/api/login'&&await authorized())return page(manager57)
+const access58=p.startsWith('/api/')?await accessForSession():null
+if(p==='/api/login'&&access58)return page(adminPage58(access58,codOpen))
 if(p==='/restock'){
  if(r.method!=='POST'||!r.headers.get('content-type')?.startsWith('application/json'))return bad('Invalid request')
  if(!await limit('restock:'+ip,24,3600000))return reply('Please try again later.',429)
@@ -202,7 +251,7 @@ async function nextRestock(lease,t){
  return json({id:row.id,lease,to:row.email,subject,text:name+' is back in stock at '+price+'. You requested this one-time notification. View the saree: '+link+' — Alert '+ref,html:'<div style="margin:auto;max-width:500px;background:#fff8ef;color:#531329;padding:32px;font-family:Georgia,serif"><p style="letter-spacing:3px">PANCHAMI SAREES</p><h1>Back in stock</h1><p>'+label+' is available again at '+price+'.</p><p><a style="display:inline-block;padding:14px 24px;background:#671534;color:white;border-radius:30px" href="'+link+'">View saree →</a></p><small>You requested this one-time alert from Panchami Sarees. No further emails will be sent for this request. Reply for help. Reference: '+ref+'.</small></div>'})
 }
 if(p==='/list')return json(await visible())
-if(p==='/policies')return page(policyPage.replace('Telangana and Andhra Pradesh','India'))
+if(p==='/policies')return page((codOpen?policyPage:policyPage.replace(' Pay the courier on delivery.','').replace(' The cash on delivery limit is ₹10,000 per order including delivery.','').replace('approved COD returns','approved returns')).replace('Telangana and Andhra Pradesh','India'))
 async function finishRestock(d,t){
  const log=q("INSERT OR REPLACE INTO mail_log(order_id,stage,outcome,updated) SELECT id,'Restock',?,? FROM restock_alerts WHERE id=? AND lease=?",d.ok===true?'Accepted':'Retry scheduled',new Date(t).toISOString(),d.id,d.lease)
  const update=d.ok===true
@@ -461,6 +510,7 @@ let sealed=btoa(String.fromCharCode(...iv,...ciphertext))
 await q('INSERT OR REPLACE INTO mail_sender VALUES (1,?,?)',d.sender,sealed).run()
 return json({})}
 if(p==='/api/dashboard'){
+if(!access58.master)return json({orders:access58.rights.includes('orderPane')?(await db.prepare("SELECT p.data,m.outcome FROM purchases p LEFT JOIN mail_log m ON p.id=m.order_id AND m.stage=json_extract(p.data,'$.status') ORDER BY p.rowid DESC").all()).results.map(x=>({...JSON.parse(x.data),mailState:x.outcome||'No record'})):[],coupons:access58.rights.includes('couponForm')?(await db.prepare('SELECT * FROM discounts').all()).results:[]})
 let sender=(await db.prepare('SELECT sender FROM mail_sender WHERE id=1').first())?.sender||(env.RESEND_KEY&&env.FROM_EMAIL)||''
 let gm=await gmailLink()
 return json({sender:sender||(gm.active?mailbox:''),domainSender:sender,gmail:!!gm.active,lastSeen:gm.seen,quota:gm.quota,orders:(await db.prepare("SELECT p.data,m.outcome FROM purchases p LEFT JOIN mail_log m ON p.id=m.order_id AND m.stage=json_extract(p.data,'$.status') ORDER BY p.rowid DESC").all()).results.map(x=>({...JSON.parse(x.data),mailState:x.outcome||'No record'})),coupons:(await db.prepare('SELECT * FROM discounts').all()).results})}
@@ -504,8 +554,10 @@ return saveOrder(o,old,o.status==='Cancelled'?[q('UPDATE inventory SET qty=qty+(
 return bad('Refresh order status')}
 if(p.startsWith('/store/'))return commerce().catch(()=>bad('Service unavailable. Check your order before retrying.'))
 if(p.startsWith('/api/')){
-if(!await authorized())return reply('Session expired. Sign in again.',403)
-if(r.method!=='GET')await audit(r.method+' '+k.split('/')[0].slice(0,32)).run()
+if(!access58)return reply('Session expired. Sign in again.',403)
+if(!permitted(access58))return reply('Access denied.',403)
+if(k==='staff')return staffAccounts()
+if(r.method!=='GET')await audit((access58.master?'':access58.username+' ')+r.method+' '+k.split('/')[0].slice(0,32)).run()
 if(k==='restock-waiting'&&r.method==='GET'){
  const rows=await db.prepare('SELECT a.product,a.email,a.attempts,i.qty FROM restock_alerts a LEFT JOIN inventory i ON i.id=a.product ORDER BY a.product,a.rowid').all()
  return json(rows.results)
@@ -567,7 +619,7 @@ for(let v of extras(old))await b.delete(v)
 }return reply('')}
 if(p==='/admin'||p==='/admin/')return page(gate)
 if(p!=='/'&&!/^\/saree\/[a-zA-Z0-9-]+$/.test(p))return reply('Not found',404)
-return page(store56)
+return page(codOpen?store56:enquiryStore)
 function page(body){return new Response(body,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'"}})}
 }}
 const html=`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Panchami Sarees | Silk, Cotton & Festive Sarees</title><meta name="description" content="Explore Panchami Sarees, browse by fabric, save favourites and discover silk and cotton sarees for celebrations and everyday wear.">
@@ -1005,7 +1057,7 @@ const shop=html.replace("</style>","body{background:#fffcf8;color:#36131e;font:1
 const gate=html.split('<nav>')[0].replace(/<div class=notice>.*?<\/div>/,'')+`</header><main style="max-width:520px;margin:auto;padding:6vw 22px"><meta name=robots content=noindex><h2 id="authTitle">Admin sign-in</h2>
 <style>#auth [hidden]{display:none!important}#auth{display:grid;gap:16px}#auth label{display:grid;gap:7px}#auth input{width:100%;font-size:16px}#auth .textLink{background:none;color:#6d1935;text-decoration:underline;padding:10px;font:inherit;border:0}#auth p{margin:0;line-height:1.5}#msg:empty{display:none}</style>
 <form id="auth">
-<label id="passRow">Password<input type="password" required minlength="12" maxlength="128" autocomplete="current-password" id="secret"></label>
+<label id="userRow">Username (leave blank for owner)<input id="staffName" autocomplete="username" maxlength="32" autocapitalize="none"></label><label id="passRow">Password<input type="password" required minlength="12" maxlength="128" autocomplete="current-password" id="secret"></label>
 <p id="recoveryHelp" hidden>Send a one-time code to the store Gmail account to set a new password. It expires in 10 minutes.</p>
 <div id="newFields" hidden>
 <label>Eight-digit code<input id="loginCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" disabled required></label>
@@ -1056,7 +1108,7 @@ function changeMode(next){
  el('auth').reset()
  el('msg').textContent=''
  el('authTitle').textContent=normal?'Admin sign-in':'Reset password'
- el('passRow').hidden=el('secret').disabled=!normal
+ el('userRow').hidden=!normal;el('passRow').hidden=el('secret').disabled=!normal
  el('recoveryHelp').hidden=normal
  el('recoveryHelp').textContent=setting?'Check the store Gmail inbox. Your code expires in 10 minutes.':'Send a one-time code to the store Gmail account to set a new password.'
  el('newFields').hidden=!setting
@@ -1071,7 +1123,7 @@ el('auth').onsubmit=async e=>{
  const submit=el('signButton'),toggle=el('switchMode'),notice=el('msg')
  if(submit.disabled)return
  if(mode==='set'&&el('newSecret').value!==el('repeatSecret').value){notice.textContent='The passwords do not match.';return}
- const body=mode==='login'?{password:el('secret').value}:mode==='request'?{reset:true}:{reset:true,challenge,code:el('loginCode').value,password:el('newSecret').value}
+ const body=mode==='login'?{username:el('staffName').value,password:el('secret').value}:mode==='request'?{reset:true}:{reset:true,challenge,code:el('loginCode').value,password:el('newSecret').value}
  submit.disabled=toggle.disabled=el('again').disabled=true
  notice.textContent=''
  try{
@@ -1358,3 +1410,82 @@ const manager57=manager56
 .replace('disconnectMail.hidden=!sender;if(!senderEmail.value)senderEmail.value=sender',"disconnectMail.hidden=!domainSender;senderEmail.value=domainSender||'orders@panchamisarees.com'")
 .replace('Alternative · Resend','Resend · Customer emails')
 .replace('Use a verified domain and sending key.','Use a sending-only key for the verified domain. Replies go to panchamisarees.hyd@gmail.com. Keep Gmail connected for admin recovery and restock processing.')
+
+const staffRoles={orderPane:'Orders & customer details',collection:'Stock, edits, deletion & restock emails',product:'Add sarees',catPane:'Categories',couponForm:'Coupons'}
+function setupStaff(roles){
+ const list=document.getElementById('staffList'),note=document.getElementById('staffNote')
+ function card(user){
+  const form=document.createElement('form')
+  form.innerHTML='<h3></h3><label>Username<input autocomplete="off" required maxlength="32"></label><label>Password<input type="password" autocomplete="new-password" minlength="12" maxlength="128"></label><fieldset><legend>Permissions</legend></fieldset><label><input type="checkbox"> Approved to sign in</label><button class="cta"></button><output role="status"></output>'
+  const [name,password,approved]=form.querySelectorAll('input'),button=form.querySelector('button'),out=form.querySelector('output')
+  form.querySelector('h3').textContent=user?user.username+(user.approved?' · Approved':' · Disabled'):'New staff account'
+  name.value=user?.username||''
+  name.readOnly=!!user
+  password.required=!user
+  password.placeholder=user?'Leave blank to keep password':'At least 12 characters'
+  approved.checked=!!user?.approved
+  button.textContent=user?'Save access':'Create account'
+  for(const [id,title] of Object.entries(roles)){
+   const label=document.createElement('label'),box=document.createElement('input')
+   box.type='checkbox';box.value=id;box.checked=!!user?.rights.includes(id)
+   label.append(box,title);form.querySelector('fieldset').append(label)
+  }
+  form.onsubmit=async e=>{
+   e.preventDefault()
+   button.disabled=true
+   try{
+    const rights=Array.from(form.querySelectorAll('fieldset input:checked'),x=>x.value)
+    await api('/api/staff',{username:name.value,password:password.value,approved:approved.checked,rights,create:!user},key)
+    password.value=''
+    notice42('Access saved for '+name.value)
+    if(user)form.replaceWith(card({username:name.value,approved:approved.checked,rights}))
+    else await refresh()
+   }catch(error){out.textContent=error.message}finally{button.disabled=false}
+  }
+  return form
+ }
+ async function refresh(){
+  note.textContent='Loading accounts…'
+  try{
+   const res=await fetch('/api/staff',{headers:{'X-Key':key}})
+   if(!res.ok)throw Error(await res.text())
+   const users=await res.json()
+   list.replaceChildren(card(),...users.map(card))
+   note.textContent=users.length+' staff account'+(users.length===1?'':'s')
+  }catch(error){note.textContent=error.message}
+ }
+ return refresh
+}
+function adminPage58(user,cod){
+ let html=manager57
+ if(!cod)html=html.replace('COD orders require a confirmation call before packing. ','').replace(' COD remains real.','')
+ if(user.master)return html.replace('data-view=couponForm>Coupons</button></div>',`data-view=couponForm>Coupons</button><button data-view=staffPane>Staff access</button></div>
+ <section id=staffPane hidden><h2>Staff access</h2><p><strong>Store owner · Master</strong> — Full access. Only you can manage staff accounts.</p>
+ <p>Choose permissions, tick “Approved to sign in” and save. Staff use their username and password at /admin. Saving changes signs that user out.</p>
+ <p id=staffNote role=status></p><div id=staffList></div></section>`)
+ .replace('</style>',`@media(min-width:881px){#tabs{grid-template-columns:repeat(6,minmax(0,1fr))}}
+ #staffPane{padding:16px 0;line-height:1.55}#staffList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;align-items:start}
+ #staffList form{display:grid;gap:12px;min-width:0;padding:20px;background:#fffaf6;border:1px solid #dfccc4;border-radius:18px;overflow-wrap:anywhere}
+ #staffList fieldset{border:1px solid #dfccc4;min-width:0;border-radius:10px}
+ #staffList label{display:block}#staffList input{width:100%;margin:4px 0;font-size:16px}#staffList label:has(input[type=checkbox]){display:flex;gap:10px;align-items:center;min-height:42px}
+ #staffList input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:#681d35}#staffList output{color:#96213b}</style>`)
+ .replace('function switchPane(id){',()=> 'const refreshStaff=('+setupStaff.toString()+')('+JSON.stringify(staffRoles)+');function switchPane(id){if(id==="staffPane")refreshStaff();')
+ const allowed=user.rights
+ for(const id of Object.keys(staffRoles))if(!allowed.includes(id))html=html.replace(new RegExp('<button data-view='+id+'>[^<]+</button>'),'')
+ const hidden=['#mailSetup','#rzTest',...Object.keys(staffRoles).filter(id=>!allowed.includes(id)).map(id=>'#'+id)]
+ html=html.replace('</style>',hidden.join(',')+'{display:none!important}</style>').replace("switchPane('orderPane')","switchPane(tabs.firstElementChild.dataset.view)")
+ if(!allowed.includes('collection'))html=html.replace('async function refreshStockAlerts(){','async function refreshStockAlerts(){return;')
+ if(!allowed.includes('collection')&&!allowed.includes('catPane'))html=html.replace('async function load(){','async function load(){return;')
+ if(!allowed.includes('orderPane')&&!allowed.includes('couponForm'))html=html.replace('async function dashboard(){','async function dashboard(){return;')
+ return html
+}
+const enquiryStore=store56.replace('<p>Cash on delivery</p>','').replace(' · Cash on delivery','').replace(' Cash on delivery is available for orders up to ₹10,000.','')
+ .replace('directBuy.hidden=x.demo||!x.qty','directBuy.hidden=true')
+ .replace('actions.append(buy,directBtn)',"actions.append(buy);actions.style.gridTemplateColumns='1fr'")
+ .replace('</style>','#directBuy[hidden]{display:none!important}</style>')
+ .replace('Proceed to checkout →','Enquire on WhatsApp ↗')
+ .replace('review.onsubmit=e=>{e.preventDefault();beginCheckout()}',`review.onsubmit=e=>{
+ e.preventDefault()
+ const lines=items.filter(x=>cart[x.id]).map(x=>cart[x.id]+' × '+x.name+' '+location.origin+'/saree/'+encodeURIComponent(x.id))
+ if(lines.length)location.href='https://wa.me/919000091299?text='+encodeURIComponent(['Hello Panchami Sarees, can I order these sarees?',...lines].join('\\n'))
+ }`)

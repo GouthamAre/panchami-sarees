@@ -29,3 +29,5 @@ db.exec(fs.readFileSync('drizzle/0005_cod.sql','utf8').replaceAll('--> statement
 db.exec(fs.readFileSync('drizzle/0006_restock.sql','utf8'))
 
 db.exec(fs.readFileSync('drizzle/0007_restock_counts.sql','utf8'))
+
+db.exec(fs.readFileSync('drizzle/0009_staff.sql','utf8').replaceAll('--> statement-breakpoint',''))
